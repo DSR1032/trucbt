@@ -14,16 +14,187 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      attempts: {
+        Row: {
+          answers: Json
+          correct_count: number | null
+          id: string
+          paper_id: string
+          score: number | null
+          started_at: string
+          submitted_at: string | null
+          time_taken_seconds: number | null
+          total_marks: number | null
+          user_id: string
+        }
+        Insert: {
+          answers?: Json
+          correct_count?: number | null
+          id?: string
+          paper_id: string
+          score?: number | null
+          started_at?: string
+          submitted_at?: string | null
+          time_taken_seconds?: number | null
+          total_marks?: number | null
+          user_id: string
+        }
+        Update: {
+          answers?: Json
+          correct_count?: number | null
+          id?: string
+          paper_id?: string
+          score?: number | null
+          started_at?: string
+          submitted_at?: string | null
+          time_taken_seconds?: number | null
+          total_marks?: number | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "attempts_paper_id_fkey"
+            columns: ["paper_id"]
+            isOneToOne: false
+            referencedRelation: "papers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      papers: {
+        Row: {
+          created_at: string
+          created_by: string
+          duration_minutes: number
+          id: string
+          published: boolean
+          source_filename: string | null
+          subject: string | null
+          title: string
+        }
+        Insert: {
+          created_at?: string
+          created_by: string
+          duration_minutes?: number
+          id?: string
+          published?: boolean
+          source_filename?: string | null
+          subject?: string | null
+          title: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string
+          duration_minutes?: number
+          id?: string
+          published?: boolean
+          source_filename?: string | null
+          subject?: string | null
+          title?: string
+        }
+        Relationships: []
+      }
+      profiles: {
+        Row: {
+          created_at: string
+          email: string | null
+          full_name: string | null
+          id: string
+        }
+        Insert: {
+          created_at?: string
+          email?: string | null
+          full_name?: string | null
+          id: string
+        }
+        Update: {
+          created_at?: string
+          email?: string | null
+          full_name?: string | null
+          id?: string
+        }
+        Relationships: []
+      }
+      questions: {
+        Row: {
+          correct_index: number | null
+          created_at: string
+          id: string
+          marks: number
+          ocr_confidence: number | null
+          options: Json
+          paper_id: string
+          position: number
+          text: string
+          verified: boolean
+        }
+        Insert: {
+          correct_index?: number | null
+          created_at?: string
+          id?: string
+          marks?: number
+          ocr_confidence?: number | null
+          options?: Json
+          paper_id: string
+          position?: number
+          text: string
+          verified?: boolean
+        }
+        Update: {
+          correct_index?: number | null
+          created_at?: string
+          id?: string
+          marks?: number
+          ocr_confidence?: number | null
+          options?: Json
+          paper_id?: string
+          position?: number
+          text?: string
+          verified?: boolean
+        }
+        Relationships: [
+          {
+            foreignKeyName: "questions_paper_id_fkey"
+            columns: ["paper_id"]
+            isOneToOne: false
+            referencedRelation: "papers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      user_roles: {
+        Row: {
+          id: string
+          role: Database["public"]["Enums"]["app_role"]
+          user_id: string
+        }
+        Insert: {
+          id?: string
+          role: Database["public"]["Enums"]["app_role"]
+          user_id: string
+        }
+        Update: {
+          id?: string
+          role?: Database["public"]["Enums"]["app_role"]
+          user_id?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      has_role: {
+        Args: {
+          _role: Database["public"]["Enums"]["app_role"]
+          _user_id: string
+        }
+        Returns: boolean
+      }
     }
     Enums: {
-      [_ in never]: never
+      app_role: "admin" | "student"
     }
     CompositeTypes: {
       [_ in never]: never
@@ -150,6 +321,8 @@ export type CompositeTypes<
 
 export const Constants = {
   public: {
-    Enums: {},
+    Enums: {
+      app_role: ["admin", "student"],
+    },
   },
 } as const
