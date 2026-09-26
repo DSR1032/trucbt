@@ -1,0 +1,320 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { toast } from "sonner";
+import { supabase } from "@/integrations/supabase/client";
+import { useSession } from "@/hooks/useSession";
+import { AppHeader } from "@/components/AppHeader";
+import { Button } from "@/components/ui/button";
+import { getExamQuestions, submitAttempt, type ExamQuestion } from "@/lib/exam.functions";
+import { formatDuration, OPTION_LETTERS } from "@/lib/format";
+
+export const Route = createFileRoute("/_authenticated/test/$paperId")({
+  head: () => ({
+    meta: [
+      { title: "Test in progress — Quillmark" },
+      { name: "description", content: "Timed computer-based test with a question palette and autosave." },
+      { property: "og:title", content: "Test in progress — Quillmark" },
+      {
+        property: "og:description",
+        content: "Timed computer-based test with a question palette and autosave.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
+  component: TestRunner,
+});
+
+type AttemptRow = { id: string; started_at: string; answers: Record<string, number> };
+
+function TestRunner() {
+  const { paperId } = Route.useParams();
+  const { role, user } = useSession();
+  const navigate = useNavigate();
+  const loadQuestions = useServerFn(getExamQuestions);
+  const submit = useServerFn(submitAttempt);
+
+  const [attempt, setAttempt] = useState<AttemptRow | null>(null);
+  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [marked, setMarked] = useState<Record<string, boolean>>({});
+  const [current, setCurrent] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const [submitting, setSubmitting] = useState(false);
+  const submittedRef = useRef(false);
+
+  const { data: paper } = useQuery({
+    queryKey: ["exam-paper", paperId],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("papers")
+        .select("id, title, subject, duration_minutes")
+        .eq("id", paperId)
+        .single();
+      if (error) throw error;
+      return data;
+    },
+  });
+
+  const { data: questionData } = useQuery({
+    queryKey: ["exam-questions", paperId],
+    queryFn: () => loadQuestions({ data: { paperId } }),
+  });
+
+  const questions: ExamQuestion[] = useMemo(() => questionData?.questions ?? [], [questionData]);
+
+  // Start (or resume) an attempt.
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    (async () => {
+      const { data: existing } = await supabase
+        .from("attempts")
+        .select("id, started_at, answers")
+        .eq("paper_id", paperId)
+        .eq("user_id", user.id)
+        .is("submitted_at", null)
+        .order("started_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!active) return;
+
+      if (existing) {
+        const row = {
+          id: existing.id,
+          started_at: existing.started_at,
+          answers: (existing.answers as Record<string, number>) ?? {},
+        };
+        setAttempt(row);
+        setAnswers(row.answers);
+        return;
+      }
+
+      const { data: created, error } = await supabase
+        .from("attempts")
+        .insert({ paper_id: paperId, user_id: user.id })
+        .select("id, started_at, answers")
+        .single();
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+      if (!active) return;
+      setAttempt({ id: created.id, started_at: created.started_at, answers: {} });
+    })();
+    return () => {
+      active = false;
+    };
+  }, [paperId, user]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const deadline = useMemo(() => {
+    if (!attempt || !paper) return null;
+    return new Date(attempt.started_at).getTime() + paper.duration_minutes * 60_000;
+  }, [attempt, paper]);
+
+  const secondsLeft = deadline ? Math.max(0, Math.floor((deadline - now) / 1000)) : null;
+
+  const handleSubmit = useCallback(
+    async (auto = false) => {
+      if (!attempt || submittedRef.current) return;
+      submittedRef.current = true;
+      setSubmitting(true);
+      try {
+        await submit({ data: { attemptId: attempt.id, answers } });
+        if (auto) toast.info("Time is up — your test was submitted.");
+        navigate({ to: "/results/$attemptId", params: { attemptId: attempt.id } });
+      } catch (error) {
+        submittedRef.current = false;
+        toast.error(error instanceof Error ? error.message : "Could not submit the test.");
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [answers, attempt, navigate, submit],
+  );
+
+  useEffect(() => {
+    if (secondsLeft === 0 && attempt && !submittedRef.current) void handleSubmit(true);
+  }, [secondsLeft, attempt, handleSubmit]);
+
+  async function chooseOption(questionId: string, optionIndex: number) {
+    const next = { ...answers, [questionId]: optionIndex };
+    setAnswers(next);
+    if (attempt) await supabase.from("attempts").update({ answers: next }).eq("id", attempt.id);
+  }
+
+  const question = questions[current];
+  const answeredCount = Object.keys(answers).length;
+  const markedCount = Object.values(marked).filter(Boolean).length;
+
+  if (role === "admin") {
+    // Admins can preview, but this surface is built for students.
+  }
+
+  return (
+    <div className="min-h-screen bg-background">
+      <AppHeader role={role} email={user?.email} />
+      <main className="mx-auto max-w-6xl px-5 py-8">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="label-eyebrow">Student mode · Test runner</p>
+            <h1 className="mt-1 font-serif text-2xl tracking-tight">{paper?.title ?? "Test"}</h1>
+          </div>
+          <div className="text-right">
+            <p className="label-eyebrow">Time remaining</p>
+            <p
+              className={
+                secondsLeft !== null && secondsLeft < 60
+                  ? "font-mono text-2xl font-semibold tabular-nums text-destructive"
+                  : "font-mono text-2xl font-semibold tabular-nums"
+              }
+            >
+              {secondsLeft === null ? "--:--" : formatDuration(secondsLeft)}
+            </p>
+          </div>
+        </div>
+
+        {questions.length === 0 ? (
+          <div className="panel mt-6 p-8 text-sm text-muted-foreground">Loading questions…</div>
+        ) : (
+          <div className="mt-6 grid gap-5 lg:grid-cols-[1fr_280px]">
+            <div className="panel p-6">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs text-muted-foreground">
+                  Question {current + 1} / {questions.length}
+                </span>
+                <span className="rounded-full bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent">
+                  {question?.marks ?? 1} mark{(question?.marks ?? 1) > 1 ? "s" : ""}
+                </span>
+              </div>
+
+              <p className="mt-5 max-w-[60ch] font-serif text-lg leading-relaxed">{question?.text}</p>
+
+              <div className="mt-6 space-y-2.5">
+                {(question?.options ?? []).map((option, index) => {
+                  const selected = question && answers[question.id] === index;
+                  return (
+                    <button
+                      key={index}
+                      type="button"
+                      onClick={() => question && chooseOption(question.id, index)}
+                      className={
+                        selected
+                          ? "flex w-full items-center gap-3 rounded-lg border border-accent bg-accent-soft px-4 py-3 text-left"
+                          : "flex w-full items-center gap-3 rounded-lg border border-border bg-background px-4 py-3 text-left transition-colors hover:bg-secondary"
+                      }
+                    >
+                      <span
+                        className={
+                          selected
+                            ? "grid size-6 shrink-0 place-items-center rounded-full bg-accent font-mono text-xs text-accent-foreground"
+                            : "grid size-6 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-muted-foreground"
+                        }
+                      >
+                        {OPTION_LETTERS[index]}
+                      </span>
+                      <span className="text-sm">{option}</span>
+                    </button>
+                  );
+                })}
+                {(question?.options.length ?? 0) === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    This question has no options yet — ask your admin to finish reviewing the paper.
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="mt-6 flex items-center justify-between border-t border-border pt-5">
+                <Button
+                  variant="ghost"
+                  disabled={current === 0}
+                  onClick={() => setCurrent((c) => Math.max(0, c - 1))}
+                >
+                  Previous
+                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      question && setMarked((m) => ({ ...m, [question.id]: !m[question.id] }))
+                    }
+                  >
+                    {question && marked[question.id] ? "Unmark" : "Mark for review"}
+                  </Button>
+                  <Button
+                    disabled={current >= questions.length - 1}
+                    onClick={() => setCurrent((c) => Math.min(questions.length - 1, c + 1))}
+                  >
+                    Next question
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            <aside className="panel h-fit p-4 lg:sticky lg:top-20">
+              <div className="flex items-center justify-between">
+                <span className="label-eyebrow">Palette</span>
+                <span className="font-mono text-xs tabular-nums">
+                  {answeredCount}/{questions.length}
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-5 gap-2">
+                {questions.map((q, index) => {
+                  const isCurrent = index === current;
+                  const isAnswered = answers[q.id] !== undefined;
+                  const isMarked = marked[q.id];
+                  const className = isCurrent
+                    ? "bg-primary text-primary-foreground"
+                    : isMarked
+                      ? "bg-warning text-warning-foreground"
+                      : isAnswered
+                        ? "bg-accent text-accent-foreground"
+                        : "border border-border text-muted-foreground";
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => setCurrent(index)}
+                      className={`grid aspect-square place-items-center rounded-md font-mono text-xs ${className}`}
+                    >
+                      {index + 1}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-4 space-y-1.5 border-t border-border pt-4 text-[11px] text-muted-foreground">
+                <div className="flex items-center gap-2">
+                  <span className="size-3 rounded-sm bg-accent" /> Answered ({answeredCount})
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="size-3 rounded-sm bg-warning" /> Marked ({markedCount})
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="size-3 rounded-sm border border-border" /> Unvisited (
+                  {questions.length - answeredCount})
+                </div>
+              </div>
+
+              <Button
+                variant="destructive"
+                className="mt-5 w-full"
+                disabled={submitting || !attempt}
+                onClick={() => handleSubmit(false)}
+              >
+                {submitting ? "Submitting…" : "Submit exam"}
+              </Button>
+            </aside>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

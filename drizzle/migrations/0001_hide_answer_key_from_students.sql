@@ -1,0 +1,1 @@
+DROP POLICY IF EXISTS "read questions of published papers" ON public.questions;
