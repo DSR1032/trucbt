@@ -4,7 +4,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import type { AppRole } from "@/hooks/useSession";
 
-export function AppHeader({ role, email }: { role: AppRole | null; email?: string | null }) {
+export function AppHeader({ role, email }: { role: AppRole | null; email?: string | null | undefined }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 

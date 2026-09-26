@@ -21,6 +21,5 @@ export async function renderPdfPages(file: File, maxPages = 8): Promise<string[]
     images.push(canvas.toDataURL("image/jpeg", 0.8));
   }
 
-  await doc.destroy();
   return images;
 }
