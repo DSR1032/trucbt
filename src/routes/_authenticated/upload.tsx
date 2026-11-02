@@ -230,7 +230,8 @@ function UploadPage() {
                 </Label>
                 <Input
                   id="url"
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   placeholder="https://…"
                   className="mt-2"
                   value={url}
