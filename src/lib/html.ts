@@ -1,7 +1,21 @@
 /** Browser-only: turn a saved/fetched CBT web page into readable text chunks for extraction. */
 export function htmlToText(html: string): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
+  // Pages that load questions with JavaScript often embed them as JSON in script tags.
+  const embedded = Array.from(doc.querySelectorAll("script"))
+    .map((s) => s.textContent ?? "")
+    .filter((t) => t.length > 200 && /[{[]/.test(t) && /question|option|choice|answer/i.test(t))
+    .join("\n")
+    .slice(0, 200000);
   doc.querySelectorAll("script, style, noscript, svg, iframe, head, button, nav, footer").forEach((el) => el.remove());
+  const bodyText = extractBody(doc);
+  if (bodyText.length < 300 && embedded) {
+    return `${bodyText}\n${embedded.replace(/\\n/g, "\n").replace(/\\u003c[^>]*?\\u003e|<[^>]+>/g, " ")}`.trim();
+  }
+  return bodyText;
+}
+
+function extractBody(doc: Document): string {
 
   // Make option inputs visible as text (labels often sit next to radio buttons).
   doc.querySelectorAll("input[type=radio], input[type=checkbox]").forEach((el) => {

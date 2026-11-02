@@ -30,22 +30,39 @@ const extractSchema = z
 /** Admin-only: fetch a public web page's HTML so the browser can parse it. */
 export const fetchPageHtml = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: unknown) => z.object({ url: z.string().url() }).parse(input))
+  .inputValidator((input: unknown) => z.object({ url: z.string().min(3).max(2000) }).parse(input))
   .handler(async ({ data, context }): Promise<{ html: string; error: string | null }> => {
     const { data: isAdmin } = await context.supabase.rpc("has_role", {
       _user_id: context.userId,
       _role: "admin",
     });
     if (!isAdmin) throw new Error("Only admins can import papers.");
-    const url = new URL(data.url);
+    let raw = data.url.trim();
+    if (!/^https?:\/\//i.test(raw)) raw = `https://${raw}`;
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      return { html: "", error: "That doesn't look like a valid web link." };
+    }
     if (!["http:", "https:"].includes(url.protocol)) return { html: "", error: "Only web links are supported." };
     try {
       const res = await fetch(url.toString(), {
-        headers: { "User-Agent": "Mozilla/5.0 (compatible; QuillmarkImporter/1.0)", Accept: "text/html" },
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
         redirect: "follow",
       });
+      if (res.status === 401 || res.status === 403)
+        return { html: "", error: "That site blocked the request or needs a login. Open the test, press Ctrl+S, and upload the saved file." };
+      if (res.status === 404) return { html: "", error: "That page wasn't found (404). Check the link." };
       if (!res.ok) return { html: "", error: `The page answered with status ${res.status}.` };
       const html = await res.text();
+      if (/cf-challenge|Just a moment\.\.\.|challenge-platform/i.test(html) && html.length < 30000)
+        return { html: "", error: "That site uses a bot check. Open the test, press Ctrl+S, and upload the saved file." };
       return { html: html.slice(0, 3_000_000), error: null };
     } catch (err) {
       console.error("fetchPageHtml failed", err);
