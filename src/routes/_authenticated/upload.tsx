@@ -10,7 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { renderPdfPages } from "@/lib/pdf";
-import { extractQuestionsFromPages, type ExtractedQuestion } from "@/lib/exam.functions";
+import { extractQuestionsFromPages, fetchPageHtml, type ExtractedQuestion } from "@/lib/exam.functions";
+import { htmlToText, chunkText, dedupeQuestions } from "@/lib/html";
 import { OPTION_LETTERS } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/upload")({
@@ -31,6 +32,7 @@ function UploadPage() {
   const { role, user } = useSession();
   const navigate = useNavigate();
   const extract = useServerFn(extractQuestionsFromPages);
+  const fetchHtml = useServerFn(fetchPageHtml);
 
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
@@ -159,7 +161,7 @@ function UploadPage() {
           title: title.trim(),
           subject: subject.trim() || null,
           duration_minutes: duration,
-          source_filename: file?.name ?? null,
+          source_filename: sourceName ?? file?.name ?? null,
           created_by: user.id,
         })
         .select("id")
