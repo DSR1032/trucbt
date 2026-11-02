@@ -1,5 +1,5 @@
 /** Browser-only: render the first pages of a PDF to JPEG data URLs for OCR. */
-export async function renderPdfPages(file: File, maxPages = 8): Promise<string[]> {
+export async function renderPdfPages(file: File, maxPages = 60): Promise<string[]> {
   const pdfjs = await import("pdfjs-dist");
   const workerUrl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;

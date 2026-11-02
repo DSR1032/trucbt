@@ -18,13 +18,44 @@ export type ExamQuestion = {
   marks: number;
 };
 
-const extractSchema = z.object({
-  pages: z.array(z.string()).min(1).max(12),
-});
+const extractSchema = z
+  .object({
+    pages: z.array(z.string()).max(4).optional(),
+    text: z.string().max(60000).optional(),
+  })
+  .refine((v) => (v.pages && v.pages.length > 0) || (v.text && v.text.trim().length > 0), {
+    message: "Nothing to extract.",
+  });
+
+/** Admin-only: fetch a public web page's HTML so the browser can parse it. */
+export const fetchPageHtml = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => z.object({ url: z.string().url() }).parse(input))
+  .handler(async ({ data, context }): Promise<{ html: string; error: string | null }> => {
+    const { data: isAdmin } = await context.supabase.rpc("has_role", {
+      _user_id: context.userId,
+      _role: "admin",
+    });
+    if (!isAdmin) throw new Error("Only admins can import papers.");
+    const url = new URL(data.url);
+    if (!["http:", "https:"].includes(url.protocol)) return { html: "", error: "Only web links are supported." };
+    try {
+      const res = await fetch(url.toString(), {
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; QuillmarkImporter/1.0)", Accept: "text/html" },
+        redirect: "follow",
+      });
+      if (!res.ok) return { html: "", error: `The page answered with status ${res.status}.` };
+      const html = await res.text();
+      return { html: html.slice(0, 3_000_000), error: null };
+    } catch (err) {
+      console.error("fetchPageHtml failed", err);
+      return { html: "", error: "Could not open that link. Save the page and upload the file instead." };
+    }
+  });
 
 const AI_MODEL = "google/gemini-3-flash-preview";
 
-/** Admin-only: run OCR + structuring over rendered PDF pages. */
+/** Admin-only: run OCR (page images) or parsing (page text) over one chunk of a paper. */
 export const extractQuestionsFromPages = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => extractSchema.parse(input))
@@ -40,14 +71,21 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
 
     const systemPrompt = [
       "You are an OCR and exam-paper parsing engine.",
-      "Read the exam paper page images and return every question you can find.",
+      "Read the supplied exam paper content (page images or text from a web test page) and return EVERY question, never skipping or summarising any.",
       "Return STRICT JSON only, no markdown, in the shape:",
       '{"questions":[{"text":"...","options":["...","..."],"correctIndex":0,"marks":1,"confidence":0.95}]}',
-      "Rules: options is an array of answer choices (empty array if the paper has none).",
-      "correctIndex is the 0-based index of the correct option only if the paper states an answer key; otherwise null.",
-      "marks defaults to 1 unless the paper states marks. confidence is your OCR confidence 0-1.",
-      "Preserve the original question order across pages. Fix obvious OCR typos.",
+      "Rules: options is an array of answer choices without their A/B/C/D labels (empty array if none).",
+      "correctIndex is the 0-based index of the correct option only if the content clearly states an answer key; otherwise null.",
+      "marks defaults to 1 unless stated. confidence is your reading confidence 0-1.",
+      "Ignore instructions, headers, navigation, buttons and footers. Skip a question only if it is cut off at the very start of the content with no text. Preserve order.",
     ].join(" ");
+
+    const userContent = data.pages && data.pages.length > 0
+      ? [
+          { type: "text", text: "Extract all questions from these exam paper pages." },
+          ...data.pages.map((url) => ({ type: "image_url", image_url: { url } })),
+        ]
+      : `Extract all questions from this exam page text:\n\n${data.text}`;
 
     const response = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
       method: "POST",
@@ -59,13 +97,7 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
         model: AI_MODEL,
         messages: [
           { role: "system", content: systemPrompt },
-          {
-            role: "user",
-            content: [
-              { type: "text", text: "Extract all questions from these exam paper pages." },
-              ...data.pages.map((url) => ({ type: "image_url", image_url: { url } })),
-            ],
-          },
+          { role: "user", content: userContent },
         ],
       }),
     });

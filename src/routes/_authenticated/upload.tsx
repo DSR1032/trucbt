@@ -10,7 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { renderPdfPages } from "@/lib/pdf";
-import { extractQuestionsFromPages, type ExtractedQuestion } from "@/lib/exam.functions";
+import { extractQuestionsFromPages, fetchPageHtml, type ExtractedQuestion } from "@/lib/exam.functions";
+import { htmlToText, chunkText, dedupeQuestions } from "@/lib/html";
 import { OPTION_LETTERS } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/upload")({
@@ -31,6 +32,7 @@ function UploadPage() {
   const { role, user } = useSession();
   const navigate = useNavigate();
   const extract = useServerFn(extractQuestionsFromPages);
+  const fetchHtml = useServerFn(fetchPageHtml);
 
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
@@ -40,21 +42,102 @@ function UploadPage() {
   const [busy, setBusy] = useState(false);
   const [questions, setQuestions] = useState<ExtractedQuestion[]>([]);
 
+  const [url, setUrl] = useState("");
+  const [progress, setProgress] = useState<number | null>(null);
+  const [sourceName, setSourceName] = useState<string | null>(null);
+
+  async function runChunks(chunks: Array<{ pages?: string[]; text?: string }>, label: (i: number) => string) {
+    const all: ExtractedQuestion[] = [];
+    let failed = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      setStatus(`${label(i)} · ${all.length} questions so far`);
+      setProgress(Math.round((i / chunks.length) * 100));
+      let ok = false;
+      for (let attempt = 0; attempt < 2 && !ok; attempt += 1) {
+        try {
+          const result = await extract({ data: chunks[i] });
+          all.push(...result.questions);
+          ok = true;
+        } catch (error) {
+          if (attempt === 1) {
+            failed += 1;
+            console.error("chunk failed", i, error);
+          }
+        }
+      }
+      setQuestions(dedupeQuestions([...all]));
+    }
+    setProgress(null);
+    const final = dedupeQuestions(all);
+    setQuestions(final);
+    setStatus(
+      `${final.length} questions found.${failed ? ` ${failed} part(s) could not be read — add any missing questions after saving.` : ""} Review them below.`,
+    );
+    return final;
+  }
+
+  async function extractFromHtml(html: string, name: string) {
+    const text = htmlToText(html);
+    if (text.length < 20) throw new Error("No readable text was found on that page.");
+    const chunks = chunkText(text).map((t) => ({ text: t }));
+    await runChunks(chunks, (i) => `Reading part ${i + 1} of ${chunks.length}`);
+    setSourceName(name);
+    if (!title) setTitle(name);
+  }
+
   async function handleExtract() {
     if (!file) return;
     setBusy(true);
-    setStatus("Reading the PDF pages…");
+    setQuestions([]);
     try {
-      const pages = await renderPdfPages(file);
-      if (pages.length === 0) throw new Error("That PDF has no readable pages.");
-      setStatus(`Running OCR on ${pages.length} page${pages.length > 1 ? "s" : ""}…`);
-      const result = await extract({ data: { pages } });
-      setQuestions(result.questions);
-      setStatus(`${result.questions.length} questions found. Review them below.`);
-      if (!title) setTitle(file.name.replace(/\.pdf$/i, ""));
+      const isHtml = /\.html?$/i.test(file.name) || file.type === "text/html";
+      if (isHtml) {
+        setStatus("Reading the web page…");
+        await extractFromHtml(await file.text(), file.name.replace(/\.html?$/i, ""));
+      } else {
+        setStatus("Reading the PDF pages…");
+        const pages = await renderPdfPages(file);
+        if (pages.length === 0) throw new Error("That PDF has no readable pages.");
+        const chunks: Array<{ pages: string[] }> = [];
+        for (let i = 0; i < pages.length; i += 2) chunks.push({ pages: pages.slice(i, i + 2) });
+        await runChunks(chunks, (i) => {
+          const start = i * 2 + 1;
+          const end = Math.min(start + 1, pages.length);
+          return `Reading pages ${start}${end > start ? `–${end}` : ""} of ${pages.length}`;
+        });
+        setSourceName(file.name);
+        if (!title) setTitle(file.name.replace(/\.pdf$/i, ""));
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Extraction failed.");
       setStatus(null);
+      setProgress(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExtractUrl() {
+    const link = url.trim();
+    if (!link) return;
+    setBusy(true);
+    setQuestions([]);
+    setStatus("Opening the link…");
+    try {
+      const result = await fetchHtml({ data: { url: link } });
+      if (result.error) throw new Error(result.error);
+      let name = link;
+      try {
+        name = new URL(link).hostname;
+      } catch {
+        /* keep link */
+      }
+      await extractFromHtml(result.html, name);
+      setSourceName(link);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not read that link.");
+      setStatus(null);
+      setProgress(null);
     } finally {
       setBusy(false);
     }
@@ -78,7 +161,7 @@ function UploadPage() {
           title: title.trim(),
           subject: subject.trim() || null,
           duration_minutes: duration,
-          source_filename: file?.name ?? null,
+          source_filename: sourceName ?? file?.name ?? null,
           created_by: user.id,
         })
         .select("id")
@@ -122,22 +205,50 @@ function UploadPage() {
             <div className="mt-7 grid gap-5 lg:grid-cols-[1fr_1fr]">
               <div className="panel p-6">
                 <Label htmlFor="pdf" className="text-xs text-muted-foreground">
-                  Question paper PDF
+                  Question paper file (PDF or saved web page)
                 </Label>
                 <Input
                   id="pdf"
                   type="file"
-                  accept="application/pdf"
+                  accept="application/pdf,.pdf,.html,.htm,text/html"
                   className="mt-2"
                   onChange={(e) => setFile(e.target.files?.[0] ?? null)}
                 />
                 <p className="mt-2 font-mono text-[11px] text-muted-foreground">
-                  Up to 8 pages are read per upload.
+                  PDFs up to 60 pages, read 2 pages at a time.
                 </p>
-                <Button className="mt-4 w-full" disabled={!file || busy} onClick={handleExtract}>
-                  {busy ? "Working…" : "Run OCR"}
+                <Button className="mt-3 w-full" disabled={!file || busy} onClick={handleExtract}>
+                  {busy ? "Working…" : "Extract questions"}
                 </Button>
+
+                <div className="my-5 flex items-center gap-3 text-[11px] uppercase tracking-wider text-muted-foreground">
+                  <span className="h-px flex-1 bg-border" /> or <span className="h-px flex-1 bg-border" />
+                </div>
+
+                <Label htmlFor="url" className="text-xs text-muted-foreground">
+                  Test page link
+                </Label>
+                <Input
+                  id="url"
+                  type="url"
+                  placeholder="https://…"
+                  className="mt-2"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                />
+                <Button variant="outline" className="mt-3 w-full" disabled={!url.trim() || busy} onClick={handleExtractUrl}>
+                  Fetch link & extract
+                </Button>
+                <p className="mt-2 font-mono text-[11px] text-muted-foreground">
+                  If the link needs a login, save the page (Ctrl+S) and upload the file instead.
+                </p>
+
                 {status ? <p className="mt-3 text-sm text-muted-foreground">{status}</p> : null}
+                {progress !== null ? (
+                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div className="h-full bg-primary transition-all" style={{ width: `${progress}%` }} />
+                  </div>
+                ) : null}
               </div>
 
               <div className="panel space-y-4 p-6">
