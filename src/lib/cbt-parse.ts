@@ -53,7 +53,7 @@ function deriveSubject(title: string | null): string | null {
 function parseRawFormat(html: string): StructuredCbt | null {
   const m = /const\s+RAW\s*=\s*`([^`]*)`/.exec(html);
   if (!m) return null;
-  const lines = m[1]
+  const lines = (m[1] ?? "")
     .split("\n")
     .map((l) => l.trim())
     .filter((l) => l.includes("|"));
