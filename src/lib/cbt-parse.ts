@@ -1,0 +1,284 @@
+/**
+ * Structured CBT import: reads question papers saved as standalone CBT pages
+ * whose questions live in script data (not rendered DOM), so extraction is
+ * exact rather than AI-guessed.
+ *
+ * Two supported layouts:
+ *  1. RAW format (2010–2013 style):
+ *     const RAW=`3|?|0|Question text|Option 1|Option 2|Option 3|Option 4`
+ *     line = page|answer (A–D or "?")|figure flag|text|options…
+ *  2. questions array (2007–2009 style):
+ *     const questions = [{ id, page, fig, common?, text, options: [...], ans, noNeg? }, …]
+ */
+
+export type StructuredCbtQuestion = {
+  text: string;
+  options: string[];
+  correctIndex: number | null;
+  marks: number;
+  confidence: number | null;
+};
+
+export type StructuredCbt = {
+  title: string;
+  subject: string | null;
+  durationMinutes: number;
+  questions: StructuredCbtQuestion[];
+  /** Questions whose file carries no answer key ("?"). */
+  unknownAnswers: number;
+  notes: string[];
+};
+
+const CONFIDENT = 1;
+
+function extractTitle(html: string): string | null {
+  const m = /<title>([^<]*)<\/title>/i.exec(html);
+  if (!m) return null;
+  return (
+    m[1] ??
+    ""
+  )
+      .replace(/\s*[–—-]\s*(Interactive CBT Mode|CBT Mock)\s*$/i, "")
+      .trim() || null;
+}
+
+function deriveSubject(title: string | null): string | null {
+  if (!title) return null;
+  if (/gate/i.test(title) && /\bEC\b/.test(title)) return "GATE EC";
+  return null;
+}
+
+/* ---------- 2010–2013 RAW format ---------- */
+
+function parseRawFormat(html: string): StructuredCbt | null {
+  const m = /const\s+RAW\s*=\s*`([^`]*)`/.exec(html);
+  if (!m) return null;
+  const lines = (m[1] ?? "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.includes("|"));
+
+  const questions: StructuredCbtQuestion[] = [];
+  let figureCount = 0;
+  for (const line of lines) {
+    const parts = line.split("|");
+    // page|answer|fig|text|option… — need the text plus at least two options.
+    if (parts.length < 6) continue;
+    const page = (parts[0] ?? "").trim();
+    const answer = (parts[1] ?? "").trim();
+    const fig = (parts[2] ?? "").trim() === "1";
+    const text = (parts[3] ?? "").trim();
+    const options = parts.slice(4).map((o) => o.trim());
+    if (!text || options.some((o) => !o)) continue;
+    const correctIndex = /^[A-D]$/.test(answer) ? "ABCD".indexOf(answer) : null;
+    const position = questions.length + 1;
+    const marks = position <= 25 || (position >= 56 && position <= 60) ? 1 : 2;
+    questions.push({
+      text: fig ? `${text}\n[Figure: shown on the original paper's page ${page}]` : text,
+      options,
+      correctIndex,
+      marks,
+      confidence: CONFIDENT,
+    });
+    if (fig) figureCount += 1;
+  }
+  if (questions.length < 5) return null;
+
+  const title = extractTitle(html) ?? "Imported CBT paper";
+  const unknownAnswers = questions.filter((q) => q.correctIndex === null).length;
+  const notes = [
+    figureCount > 0
+      ? `${figureCount} question(s) refer to figures from the original paper — the page images stay in the saved file and are not copied over.`
+      : null,
+    unknownAnswers > 0
+      ? `${unknownAnswers} question(s) have no answer key in the file — set their correct options during review.`
+      : null,
+  ].filter((n): n is string => n !== null);
+
+  return { title, subject: deriveSubject(title), durationMinutes: 180, questions, unknownAnswers, notes };
+}
+
+/* ---------- 2007–2009 questions-array format ---------- */
+
+type ParseResult = { value: unknown; next: number };
+
+function skipWs(src: string, i: number): number {
+  while (i < src.length) {
+    const c = src[i];
+    if (c === " " || c === "\t" || c === "\n" || c === "\r") {
+      i += 1;
+      continue;
+    }
+    if (c === "/" && src[i + 1] === "/") {
+      const end = src.indexOf("\n", i);
+      if (end < 0) return src.length;
+      i = end + 1;
+      continue;
+    }
+    if (c === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      i = end < 0 ? src.length : end + 2;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function parseJsString(src: string, i: number, quote: string): ParseResult {
+  let out = "";
+  i += 1;
+  while (i < src.length) {
+    const c = src[i];
+    if (c === "\\") {
+      const n = src[i + 1];
+      if (n === "u") {
+        const code = Number.parseInt(src.slice(i + 2, i + 6), 16);
+        if (!Number.isNaN(code)) out += String.fromCharCode(code);
+        i += 4;
+      } else if (n === "x") {
+        const code = Number.parseInt(src.slice(i + 2, i + 4), 16);
+        if (!Number.isNaN(code)) out += String.fromCharCode(code);
+        i += 2;
+      } else {
+        out +=
+          n === "n" ? "\n" : n === "t" ? "\t" : n === "r" ? "\r" : n === "b" ? "\b" : n === "f" ? "\f" : n === "v" ? "\v" : n;
+        if (n === "\n") out = out.slice(0, -1);
+      }
+      i += 2;
+      continue;
+    }
+    if (c === quote) return { value: out, next: i + 1 };
+    out += c;
+    i += 1;
+  }
+  throw new Error("Unterminated string in questions array");
+}
+
+function parseJsValue(src: string, i: number): ParseResult {
+  i = skipWs(src, i);
+  const c = src[i];
+  if (c === '"' || c === "'" || c === "`") return parseJsString(src, i, c);
+  if (c === "[") {
+    const arr: unknown[] = [];
+    i += 1;
+    for (;;) {
+      i = skipWs(src, i);
+      if (src[i] === "]") return { value: arr, next: i + 1 };
+      const item = parseJsValue(src, i);
+      arr.push(item.value);
+      i = skipWs(src, item.next);
+      if (src[i] === ",") {
+        i += 1;
+        continue;
+      }
+      if (src[i] === "]") return { value: arr, next: i + 1 };
+      throw new Error(`Expected , or ] in array at index ${i}`);
+    }
+  }
+  if (c === "{") {
+    const obj: Record<string, unknown> = {};
+    i += 1;
+    for (;;) {
+      i = skipWs(src, i);
+      if (src[i] === "}") return { value: obj, next: i + 1 };
+      let key: string;
+      if (src[i] === '"' || src[i] === "'" || src[i] === "`") {
+        const quote = src[i] as string;
+        const r = parseJsString(src, i, quote);
+        key = r.value as string;
+        i = r.next;
+      } else {
+        const m = /^[A-Za-z_$][\w$]*/.exec(src.slice(i));
+        if (!m) throw new Error(`Expected property key at index ${i}`);
+        key = m[0];
+        i += m[0].length;
+      }
+      i = skipWs(src, i);
+      if (src[i] !== ":") throw new Error(`Expected : after key "${key}" at index ${i}`);
+      const val = parseJsValue(src, i + 1);
+      obj[key] = val.value;
+      i = skipWs(src, val.next);
+      if (src[i] === ",") {
+        i += 1;
+        continue;
+      }
+      if (src[i] === "}") return { value: obj, next: i + 1 };
+      throw new Error(`Expected , or } after "${key}" at index ${i}`);
+    }
+  }
+  const num = /^-?\d+(\.\d+)?([eE][+-]?\d+)?/.exec(src.slice(i));
+  if (num) return { value: Number(num[0]), next: i + num[0].length };
+  if (src.startsWith("true", i)) return { value: true, next: i + 4 };
+  if (src.startsWith("false", i)) return { value: false, next: i + 5 };
+  if (src.startsWith("null", i)) return { value: null, next: i + 4 };
+  throw new Error(`Unexpected token at index ${i}: ${src.slice(i, i + 24)}`);
+}
+
+function parseQuestionArray(html: string): StructuredCbt | null {
+  const m = /const\s+questions\s*=\s*\[/.exec(html);
+  if (!m) return null;
+  const bracket = m.index + m[0].length - 1;
+  let items: unknown;
+  try {
+    items = parseJsValue(html, bracket).value;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(items)) return null;
+
+  const questions: StructuredCbtQuestion[] = [];
+  let figureCount = 0;
+  let commonCount = 0;
+  for (const item of items) {
+    if (typeof item !== "object" || item === null) continue;
+    const q = item as Record<string, unknown>;
+    const rawText = q["text"];
+    const rawOptions = q["options"];
+    if (typeof rawText !== "string" || !Array.isArray(rawOptions)) continue;
+    const options = rawOptions.filter((o): o is string => typeof o === "string");
+    if (options.length === 0) continue;
+
+    const rawId = q["id"];
+    const id = typeof rawId === "number" ? rawId : questions.length + 1;
+    const rawCommon = q["common"];
+    const common = typeof rawCommon === "string" ? rawCommon.trim() : "";
+    const fig = q["fig"] === true;
+    const rawPage = q["page"];
+    const page = typeof rawPage === "number" ? rawPage : null;
+    const rawAns = q["ans"];
+    const correctIndex = typeof rawAns === "number" && rawAns >= 0 ? rawAns : null;
+    const marks = id <= 20 ? 1 : 2;
+
+    let text = rawText.trim();
+    if (common) {
+      text = `${common}\n\n${text}`;
+      commonCount += 1;
+    }
+    if (fig && page) {
+      text += `\n[Figure: shown on the original paper's page ${page}]`;
+      figureCount += 1;
+    }
+    questions.push({ text, options, correctIndex, marks, confidence: CONFIDENT });
+  }
+  if (questions.length < 5) return null;
+
+  const title = extractTitle(html) ?? "Imported CBT paper";
+  const unknownAnswers = questions.filter((q) => q.correctIndex === null).length;
+  const notes = [
+    figureCount > 0
+      ? `${figureCount} question(s) refer to figures from the original paper — the page images stay in the saved file and are not copied over.`
+      : null,
+    commonCount > 0 ? `${commonCount} question(s) share common data blocks, kept at the top of their text.` : null,
+    unknownAnswers > 0
+      ? `${unknownAnswers} question(s) have no answer key in the file — set their correct options during review.`
+      : null,
+  ].filter((n): n is string => n !== null);
+
+  return { title, subject: deriveSubject(title), durationMinutes: 180, questions, unknownAnswers, notes };
+}
+
+/** Returns null when the HTML is not one of the supported structured CBT layouts. */
+export function parseStructuredCbt(html: string): StructuredCbt | null {
+  return parseRawFormat(html) ?? parseQuestionArray(html);
+}

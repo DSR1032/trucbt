@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { renderPdfPages } from "@/lib/pdf";
 import { extractQuestionsFromPages, fetchPageHtml, type ExtractedQuestion } from "@/lib/exam.functions";
 import { htmlToText, chunkText, dedupeQuestions } from "@/lib/html";
+import { parseStructuredCbt } from "@/lib/cbt-parse";
 import { OPTION_LETTERS } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/upload")({
@@ -77,6 +78,20 @@ function UploadPage() {
   }
 
   async function extractFromHtml(html: string, name: string) {
+    const structured = parseStructuredCbt(html);
+    if (structured) {
+      setQuestions(structured.questions);
+      setSourceName(name);
+      if (!title) setTitle(structured.title);
+      if (structured.subject && !subject) setSubject(structured.subject);
+      setDuration(structured.durationMinutes);
+      setStatus(
+        `${structured.questions.length} questions read straight from the page's saved data — exact text, options and the file's answer key.` +
+          (structured.notes.length ? ` ${structured.notes.join(" ")}` : "") +
+          " Review them below.",
+      );
+      return;
+    }
     const text = htmlToText(html);
     if (text.length < 20) throw new Error("No readable text was found on that page.");
     const chunks = chunkText(text).map((t) => ({ text: t }));
