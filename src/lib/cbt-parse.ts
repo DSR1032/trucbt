@@ -231,18 +231,24 @@ function parseQuestionArray(html: string): StructuredCbt | null {
   for (const item of items) {
     if (typeof item !== "object" || item === null) continue;
     const q = item as Record<string, unknown>;
-    if (typeof q.text !== "string" || !Array.isArray(q.options)) continue;
-    const options = q.options.filter((o): o is string => typeof o === "string");
+    const rawText = q["text"];
+    const rawOptions = q["options"];
+    if (typeof rawText !== "string" || !Array.isArray(rawOptions)) continue;
+    const options = rawOptions.filter((o): o is string => typeof o === "string");
     if (options.length === 0) continue;
 
-    const id = typeof q.id === "number" ? q.id : questions.length + 1;
-    const common = typeof q.common === "string" ? q.common.trim() : "";
-    const fig = q.fig === true;
-    const page = typeof q.page === "number" ? q.page : null;
-    const correctIndex = typeof q.ans === "number" && q.ans >= 0 ? q.ans : null;
+    const rawId = q["id"];
+    const id = typeof rawId === "number" ? rawId : questions.length + 1;
+    const rawCommon = q["common"];
+    const common = typeof rawCommon === "string" ? rawCommon.trim() : "";
+    const fig = q["fig"] === true;
+    const rawPage = q["page"];
+    const page = typeof rawPage === "number" ? rawPage : null;
+    const rawAns = q["ans"];
+    const correctIndex = typeof rawAns === "number" && rawAns >= 0 ? rawAns : null;
     const marks = id <= 20 ? 1 : 2;
 
-    let text = q.text.trim();
+    let text = rawText.trim();
     if (common) {
       text = `${common}\n\n${text}`;
       commonCount += 1;
