@@ -35,10 +35,11 @@ function extractTitle(html: string): string | null {
   const m = /<title>([^<]*)<\/title>/i.exec(html);
   if (!m) return null;
   return (
-    m[1]
+    m[1] ??
+    ""
+  )
       .replace(/\s*[–—-]\s*(Interactive CBT Mode|CBT Mock)\s*$/i, "")
-      .trim() || null
-  );
+      .trim() || null;
 }
 
 function deriveSubject(title: string | null): string | null {
