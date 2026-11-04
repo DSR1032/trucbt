@@ -63,10 +63,10 @@ function parseRawFormat(html: string): StructuredCbt | null {
     const parts = line.split("|");
     // page|answer|fig|text|option… — need the text plus at least two options.
     if (parts.length < 6) continue;
-    const page = parts[0].trim();
-    const answer = parts[1].trim();
-    const fig = parts[2].trim() === "1";
-    const text = parts[3].trim();
+    const page = (parts[0] ?? "").trim();
+    const answer = (parts[1] ?? "").trim();
+    const fig = (parts[2] ?? "").trim() === "1";
+    const text = (parts[3] ?? "").trim();
     const options = parts.slice(4).map((o) => o.trim());
     if (!text || options.some((o) => !o)) continue;
     const correctIndex = /^[A-D]$/.test(answer) ? "ABCD".indexOf(answer) : null;
