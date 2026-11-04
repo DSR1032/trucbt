@@ -183,8 +183,9 @@ function parseJsValue(src: string, i: number): ParseResult {
       if (src[i] === "}") return { value: obj, next: i + 1 };
       let key: string;
       if (src[i] === '"' || src[i] === "'" || src[i] === "`") {
-        const r = parseJsString(src, i, src[i]);
-        key = r.value;
+        const quote = src[i] as string;
+        const r = parseJsString(src, i, quote);
+        key = r.value as string;
         i = r.next;
       } else {
         const m = /^[A-Za-z_$][\w$]*/.exec(src.slice(i));
