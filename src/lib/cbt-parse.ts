@@ -70,7 +70,10 @@ function parseRawFormat(html: string): StructuredCbt | null {
     const text = (parts[3] ?? "").trim();
     const options = parts.slice(4).map((o) => o.trim());
     if (!text || options.some((o) => !o)) continue;
-    const correctIndex = /^[A-D]$/.test(answer) ? "ABCD".indexOf(answer) : null;
+    const normalizedAnswer = answer.toUpperCase();
+    const correctIndex = /^[A-D]$/.test(normalizedAnswer)
+      ? "ABCD".indexOf(normalizedAnswer)
+      : null;
     const position = questions.length + 1;
     const marks = position <= 25 || (position >= 56 && position <= 60) ? 1 : 2;
     questions.push({
@@ -132,20 +135,28 @@ function parseJsString(src: string, i: number, quote: string): ParseResult {
     const c = src[i];
     if (c === "\\") {
       const n = src[i + 1];
+      // A JavaScript string continuation removes the backslash and line break.
+      if (n === "\r" && src[i + 2] === "\n") {
+        i += 3;
+        continue;
+      }
+      if (n === "\n" || n === "\r") {
+        i += 2;
+        continue;
+      }
       if (n === "u") {
         const code = Number.parseInt(src.slice(i + 2, i + 6), 16);
         if (!Number.isNaN(code)) out += String.fromCharCode(code);
-        i += 4;
+        i += 6;
       } else if (n === "x") {
         const code = Number.parseInt(src.slice(i + 2, i + 4), 16);
         if (!Number.isNaN(code)) out += String.fromCharCode(code);
-        i += 2;
+        i += 4;
       } else {
         out +=
           n === "n" ? "\n" : n === "t" ? "\t" : n === "r" ? "\r" : n === "b" ? "\b" : n === "f" ? "\f" : n === "v" ? "\v" : n;
-        if (n === "\n") out = out.slice(0, -1);
+        i += 2;
       }
-      i += 2;
       continue;
     }
     if (c === quote) return { value: out, next: i + 1 };
@@ -189,7 +200,7 @@ function parseJsValue(src: string, i: number): ParseResult {
         key = r.value as string;
         i = r.next;
       } else {
-        const m = /^[A-Za-z_$][\w$]*/.exec(src.slice(i));
+        const m = /^([A-Za-z_$][\w$]*|\d+)/.exec(src.slice(i));
         if (!m) throw new Error(`Expected property key at index ${i}`);
         key = m[0];
         i += m[0].length;
@@ -207,7 +218,7 @@ function parseJsValue(src: string, i: number): ParseResult {
       throw new Error(`Expected , or } after "${key}" at index ${i}`);
     }
   }
-  const num = /^-?\d+(\.\d+)?([eE][+-]?\d+)?/.exec(src.slice(i));
+  const num = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(src.slice(i));
   if (num) return { value: Number(num[0]), next: i + num[0].length };
   if (src.startsWith("true", i)) return { value: true, next: i + 4 };
   if (src.startsWith("false", i)) return { value: false, next: i + 5 };
