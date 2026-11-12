@@ -6,6 +6,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
 import { MathText } from "@/components/MathText";
+import { PageViewer } from "@/components/PageViewer";
+import { renderPdfPages } from "@/lib/pdf";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -33,12 +36,38 @@ type EditableQuestion = {
   correct_index: number | null;
   marks: number;
   verified: boolean;
+  source_page: number | null;
 };
 
 function PaperReview() {
   const { paperId } = Route.useParams();
   const { role, user } = useSession();
   const [rows, setRows] = useState<EditableQuestion[]>([]);
+  const [viewerPage, setViewerPage] = useState<number | null | undefined>(undefined);
+  const [attaching, setAttaching] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+
+  async function attachPdf(file: File) {
+    try {
+      setAttaching("Reading the PDF…");
+      const pages = await renderPdfPages(file, 80, 1.6);
+      await supabase.from("paper_pages").delete().eq("paper_id", paperId);
+      for (let i = 0; i < pages.length; i += 1) {
+        setAttaching(`Saving page ${i + 1} of ${pages.length}…`);
+        const { error } = await supabase
+          .from("paper_pages")
+          .insert({ paper_id: paperId, page: i + 1, image: pages[i] as string });
+        if (error) throw error;
+      }
+      await queryClient.invalidateQueries({ queryKey: ["paper-page-list", paperId] });
+      await queryClient.invalidateQueries({ queryKey: ["paper-page", paperId] });
+      toast.success(`${pages.length} original pages attached.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not attach the PDF.");
+    } finally {
+      setAttaching(null);
+    }
+  }
 
   const { data: paper, refetch: refetchPaper } = useQuery({
     queryKey: ["paper", paperId],
@@ -58,7 +87,7 @@ function PaperReview() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("questions")
-        .select("id, position, text, options, correct_index, marks, verified")
+        .select("id, position, text, options, correct_index, marks, verified, source_page")
         .eq("paper_id", paperId)
         .order("position", { ascending: true });
       if (error) throw error;
@@ -77,6 +106,7 @@ function PaperReview() {
         correct_index: q.correct_index,
         marks: q.marks,
         verified: q.verified,
+        source_page: q.source_page,
       })),
     );
   }, [questions]);
@@ -94,6 +124,7 @@ function PaperReview() {
         correct_index: row.correct_index,
         marks: row.marks,
         verified: true,
+        source_page: row.source_page,
       })
       .eq("id", row.id);
     if (error) {
@@ -146,6 +177,23 @@ function PaperReview() {
             <span className="font-mono text-xs text-muted-foreground">
               {rows.length} questions · {paper?.duration_minutes} min
             </span>
+            <label className="inline-flex h-9 cursor-pointer items-center rounded-md border border-input px-3 text-sm hover:bg-muted">
+              {attaching ?? "Attach original PDF"}
+              <input
+                type="file"
+                accept="application/pdf,.pdf"
+                className="sr-only"
+                disabled={!!attaching}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void attachPdf(f);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <Button variant="outline" onClick={() => setViewerPage(null)}>
+              Original pages
+            </Button>
             <Button onClick={togglePublish} variant={paper?.published ? "secondary" : "default"}>
               {paper?.published ? "Unpublish" : "Publish paper"}
             </Button>
@@ -176,6 +224,19 @@ function PaperReview() {
               />
               <div className="mt-3 border-t border-border pt-3 font-serif leading-relaxed">
                 <MathText text={row.text} />
+              </div>
+              <div className="mt-3 flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">Original page</span>
+                <Input
+                  type="number"
+                  min={1}
+                  className="h-8 w-20"
+                  value={row.source_page ?? ""}
+                  onChange={(e) => patch(index, { source_page: e.target.value ? Number(e.target.value) : null })}
+                />
+                <Button size="sm" variant="ghost" onClick={() => setViewerPage(row.source_page)}>
+                  View
+                </Button>
               </div>
 
               <div className="mt-3 space-y-2">
@@ -238,6 +299,9 @@ function PaperReview() {
           ))}
         </div>
       </main>
+      {viewerPage !== undefined ? (
+        <PageViewer key={String(viewerPage)} paperId={paperId} initialPage={viewerPage} onClose={() => setViewerPage(undefined)} />
+      ) : null}
     </div>
   );
 }

@@ -7,6 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
 import { MathText } from "@/components/MathText";
+import { PageViewer } from "@/components/PageViewer";
 import { Button } from "@/components/ui/button";
 import { getExamQuestions, submitAttempt, type ExamQuestion } from "@/lib/exam.functions";
 import { formatDuration, OPTION_LETTERS } from "@/lib/format";
@@ -44,6 +45,7 @@ function TestRunner() {
   const [now, setNow] = useState(() => Date.now());
   const [submitting, setSubmitting] = useState(false);
   const submittedRef = useRef(false);
+  const [viewerOpen, setViewerOpen] = useState(false);
 
   const { data: paper } = useQuery({
     queryKey: ["exam-paper", paperId],
@@ -199,6 +201,17 @@ function TestRunner() {
               <div className="mt-5 max-w-[60ch] font-serif text-lg leading-relaxed">
                 <MathText text={question?.text ?? ""} />
               </div>
+              <Button variant="outline" size="sm" className="mt-3" onClick={() => setViewerOpen(true)}>
+                View original page{question?.source_page ? ` (p. ${question.source_page})` : ""}
+              </Button>
+              {viewerOpen ? (
+                <PageViewer
+                  key={question?.id}
+                  paperId={paperId}
+                  initialPage={question?.source_page ?? null}
+                  onClose={() => setViewerOpen(false)}
+                />
+              ) : null}
 
               <div className="mt-6 space-y-2.5">
                 {(question?.options ?? []).map((option, index) => {

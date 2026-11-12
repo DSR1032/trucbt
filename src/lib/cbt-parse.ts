@@ -17,6 +17,8 @@ export type StructuredCbtQuestion = {
   correctIndex: number | null;
   marks: number;
   confidence: number | null;
+  /** Page of the original paper the question sits on. */
+  page: number | null;
 };
 
 export type StructuredCbt = {
@@ -27,6 +29,8 @@ export type StructuredCbt = {
   /** Questions whose file carries no answer key ("?"). */
   unknownAnswers: number;
   notes: string[];
+  /** Original page scans embedded in the file (page number → image data URL). */
+  pages: Record<number, string>;
 };
 
 const CONFIDENT = 1;
@@ -82,6 +86,7 @@ function parseRawFormat(html: string): StructuredCbt | null {
       correctIndex,
       marks,
       confidence: CONFIDENT,
+      page: Number.parseInt(page, 10) || null,
     });
     if (fig) figureCount += 1;
   }
@@ -91,14 +96,14 @@ function parseRawFormat(html: string): StructuredCbt | null {
   const unknownAnswers = questions.filter((q) => q.correctIndex === null).length;
   const notes = [
     figureCount > 0
-      ? `${figureCount} question(s) refer to figures from the original paper — the page images stay in the saved file and are not copied over.`
+      ? `${figureCount} question(s) refer to figures from the original paper — open them with "View original page".`
       : null,
     unknownAnswers > 0
       ? `${unknownAnswers} question(s) have no answer key in the file — set their correct options during review.`
       : null,
   ].filter((n): n is string => n !== null);
 
-  return { title, subject: deriveSubject(title), durationMinutes: 180, questions, unknownAnswers, notes };
+  return { title, subject: deriveSubject(title), durationMinutes: 180, questions, unknownAnswers, notes, pages: {} };
 }
 
 /* ---------- 2007–2009 questions-array format ---------- */
@@ -270,7 +275,7 @@ function parseQuestionArray(html: string): StructuredCbt | null {
       text += `\n[Figure: shown on the original paper's page ${page}]`;
       figureCount += 1;
     }
-    questions.push({ text, options, correctIndex, marks, confidence: CONFIDENT });
+    questions.push({ text, options, correctIndex, marks, confidence: CONFIDENT, page });
   }
   if (questions.length < 5) return null;
 
@@ -278,7 +283,7 @@ function parseQuestionArray(html: string): StructuredCbt | null {
   const unknownAnswers = questions.filter((q) => q.correctIndex === null).length;
   const notes = [
     figureCount > 0
-      ? `${figureCount} question(s) refer to figures from the original paper — the page images stay in the saved file and are not copied over.`
+      ? `${figureCount} question(s) refer to figures from the original paper — open them with "View original page".`
       : null,
     commonCount > 0 ? `${commonCount} question(s) share common data blocks, kept at the top of their text.` : null,
     unknownAnswers > 0
@@ -286,10 +291,29 @@ function parseQuestionArray(html: string): StructuredCbt | null {
       : null,
   ].filter((n): n is string => n !== null);
 
-  return { title, subject: deriveSubject(title), durationMinutes: 180, questions, unknownAnswers, notes };
+  return { title, subject: deriveSubject(title), durationMinutes: 180, questions, unknownAnswers, notes, pages: {} };
 }
 
 /** Returns null when the HTML is not one of the supported structured CBT layouts. */
 export function parseStructuredCbt(html: string): StructuredCbt | null {
-  return parseRawFormat(html) ?? parseQuestionArray(html);
+  const parsed = parseRawFormat(html) ?? parseQuestionArray(html);
+  if (!parsed) return null;
+  return { ...parsed, pages: extractPageImages(html) };
+}
+
+/** Reads the `const PG = {"2": "data:image/jpeg;base64,…"}` map of page scans, if present. */
+export function extractPageImages(html: string): Record<number, string> {
+  const m = /const\s+PG\s*=\s*(\{[^}]*\})/.exec(html);
+  const out: Record<number, string> = {};
+  if (!m) return out;
+  try {
+    const obj = JSON.parse(m[1] ?? "{}") as Record<string, unknown>;
+    for (const [k, v] of Object.entries(obj)) {
+      const n = Number.parseInt(k, 10);
+      if (Number.isFinite(n) && typeof v === "string" && /^data:image\/(jpeg|png|webp);base64,/.test(v)) out[n] = v;
+    }
+  } catch {
+    /* not JSON — ignore */
+  }
+  return out;
 }

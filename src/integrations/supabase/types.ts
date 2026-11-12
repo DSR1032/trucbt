@@ -61,6 +61,38 @@ export type Database = {
           },
         ]
       }
+      paper_pages: {
+        Row: {
+          created_at: string
+          id: string
+          image: string
+          page: number
+          paper_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          image: string
+          page: number
+          paper_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          image?: string
+          page?: number
+          paper_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "paper_pages_paper_id_fkey"
+            columns: ["paper_id"]
+            isOneToOne: false
+            referencedRelation: "papers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       papers: {
         Row: {
           created_at: string
@@ -125,6 +157,7 @@ export type Database = {
           options: Json
           paper_id: string
           position: number
+          source_page: number | null
           text: string
           verified: boolean
         }
@@ -137,6 +170,7 @@ export type Database = {
           options?: Json
           paper_id: string
           position?: number
+          source_page?: number | null
           text: string
           verified?: boolean
         }
@@ -149,6 +183,7 @@ export type Database = {
           options?: Json
           paper_id?: string
           position?: number
+          source_page?: number | null
           text?: string
           verified?: boolean
         }

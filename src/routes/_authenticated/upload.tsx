@@ -47,6 +47,7 @@ function UploadPage() {
   const [url, setUrl] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
   const [sourceName, setSourceName] = useState<string | null>(null);
+  const [pageImages, setPageImages] = useState<Record<number, string>>({});
 
   async function runChunks(chunks: Array<{ pages?: string[]; text?: string }>, label: (i: number) => string) {
     const all: ExtractedQuestion[] = [];
@@ -82,6 +83,7 @@ function UploadPage() {
     const structured = parseStructuredCbt(html);
     if (structured) {
       setQuestions(structured.questions);
+      setPageImages(structured.pages);
       setSourceName(name);
       if (!title) setTitle(structured.title);
       if (structured.subject && !subject) setSubject(structured.subject);
@@ -105,6 +107,7 @@ function UploadPage() {
     if (!file) return;
     setBusy(true);
     setQuestions([]);
+    setPageImages({});
     try {
       const isHtml = /\.html?$/i.test(file.name) || file.type === "text/html";
       if (isHtml) {
@@ -114,6 +117,7 @@ function UploadPage() {
         setStatus("Reading the PDF pages…");
         const pages = await renderPdfPages(file);
         if (pages.length === 0) throw new Error("That PDF has no readable pages.");
+        setPageImages(Object.fromEntries(pages.map((img, i) => [i + 1, img])));
         const chunks: Array<{ pages: string[] }> = [];
         for (let i = 0; i < pages.length; i += 2) chunks.push({ pages: pages.slice(i, i + 2) });
         await runChunks(chunks, (i) => {
@@ -138,6 +142,7 @@ function UploadPage() {
     if (!link) return;
     setBusy(true);
     setQuestions([]);
+    setPageImages({});
     setStatus("Opening the link…");
     try {
       const result = await fetchHtml({ data: { url: link } });
@@ -192,10 +197,20 @@ function UploadPage() {
         correct_index: q.correctIndex,
         marks: q.marks,
         ocr_confidence: q.confidence,
+        source_page: q.page ?? null,
       }));
       if (rows.length > 0) {
         const { error: insertError } = await supabase.from("questions").insert(rows);
         if (insertError) throw insertError;
+      }
+
+      const pageEntries = Object.entries(pageImages);
+      for (const [pageNo, image] of pageEntries) {
+        setStatus(`Saving original pages… ${pageNo}`);
+        const { error: pageError } = await supabase
+          .from("paper_pages")
+          .insert({ paper_id: paper.id, page: Number(pageNo), image });
+        if (pageError) throw pageError;
       }
 
       toast.success("Paper saved. Review and publish it when ready.");

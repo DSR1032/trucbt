@@ -8,6 +8,7 @@ export type ExtractedQuestion = {
   correctIndex: number | null;
   marks: number;
   confidence: number | null;
+  page?: number | null;
 };
 
 export type ExamQuestion = {
@@ -16,6 +17,7 @@ export type ExamQuestion = {
   text: string;
   options: string[];
   marks: number;
+  source_page: number | null;
 };
 
 const extractSchema = z
@@ -176,7 +178,7 @@ export const getExamQuestions = createServerFn({ method: "POST" })
 
     const { data: rows, error } = await supabaseAdmin
       .from("questions")
-      .select("id, position, text, options, marks")
+      .select("id, position, text, options, marks, source_page")
       .eq("paper_id", data.paperId)
       .order("position", { ascending: true });
     if (error) throw error;
@@ -188,6 +190,7 @@ export const getExamQuestions = createServerFn({ method: "POST" })
         text: row.text,
         options: Array.isArray(row.options) ? (row.options as string[]) : [],
         marks: row.marks,
+        source_page: row.source_page,
       })),
     };
   });
