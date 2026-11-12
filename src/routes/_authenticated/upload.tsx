@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
+import { MathText } from "@/components/MathText";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -323,6 +324,9 @@ function UploadPage() {
                         value={question.text}
                         onChange={(e) => updateQuestion(index, { text: e.target.value })}
                       />
+                      <div className="mt-3 border-t border-border pt-3 font-serif leading-relaxed">
+                        <MathText text={question.text} />
+                      </div>
                       <div className="mt-3 space-y-2">
                         {question.options.map((option, optionIndex) => (
                           <div key={optionIndex} className="flex items-center gap-2">
@@ -347,6 +351,9 @@ function UploadPage() {
                                 })
                               }
                             />
+                            <span className="min-w-0 text-sm">
+                              <MathText text={option} />
+                            </span>
                           </div>
                         ))}
                         <button

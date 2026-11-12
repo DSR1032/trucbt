@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
+import { MathText } from "@/components/MathText";
 import { Button } from "@/components/ui/button";
 import { getExamQuestions, submitAttempt, type ExamQuestion } from "@/lib/exam.functions";
 import { formatDuration, OPTION_LETTERS } from "@/lib/format";
@@ -195,7 +196,9 @@ function TestRunner() {
                 </span>
               </div>
 
-              <p className="mt-5 max-w-[60ch] font-serif text-lg leading-relaxed">{question?.text}</p>
+              <div className="mt-5 max-w-[60ch] font-serif text-lg leading-relaxed">
+                <MathText text={question?.text ?? ""} />
+              </div>
 
               <div className="mt-6 space-y-2.5">
                 {(question?.options ?? []).map((option, index) => {
@@ -220,7 +223,9 @@ function TestRunner() {
                       >
                         {OPTION_LETTERS[index]}
                       </span>
-                      <span className="text-sm">{option}</span>
+                      <span className="min-w-0 text-sm">
+                        <MathText text={option} />
+                      </span>
                     </button>
                   );
                 })}
