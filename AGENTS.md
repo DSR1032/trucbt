@@ -11,3 +11,4 @@
 
 - Render question and answer-option LaTeX through the shared `MathText` component so exams and review screens display formulas consistently and safely.
 - Original paper pages are stored per paper in `paper_pages` (image data URLs) and questions carry `source_page`; the shared `PageViewer` shows them instead of extracting diagrams. Why: keeps figures exact without cropping.
+- Keep the authenticated paper-attempt library separate from the role-specific dashboard and list only published papers, so students can discover available tests without exposing drafts.
