@@ -17,9 +17,9 @@ import { OPTION_LETTERS } from "@/lib/format";
 export const Route = createFileRoute("/_authenticated/papers/$paperId")({
   head: () => ({
     meta: [
-      { title: "Review questions — Quillmark" },
+      { title: "Review questions — TruCBT" },
       { name: "description", content: "Review and edit the questions extracted from a paper." },
-      { property: "og:title", content: "Review questions — Quillmark" },
+      { property: "og:title", content: "Review questions — TruCBT" },
       { property: "og:description", content: "Review and edit the questions extracted from a paper." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

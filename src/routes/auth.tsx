@@ -10,10 +10,10 @@ import { Label } from "@/components/ui/label";
 export const Route = createFileRoute("/auth")({
   head: () => ({
     meta: [
-      { title: "Sign in — Quillmark" },
-      { name: "description", content: "Sign in or create a Quillmark admin or student account." },
-      { property: "og:title", content: "Sign in — Quillmark" },
-      { property: "og:description", content: "Sign in or create a Quillmark admin or student account." },
+      { title: "Sign in — TruCBT" },
+      { name: "description", content: "Sign in or create a TruCBT admin or student account." },
+      { property: "og:title", content: "Sign in — TruCBT" },
+      { property: "og:description", content: "Sign in or create a TruCBT admin or student account." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -83,7 +83,7 @@ function AuthPage() {
   return (
     <div className="grid min-h-screen bg-background lg:grid-cols-[1.1fr_1fr]">
       <div className="hidden flex-col justify-between border-r border-border p-12 lg:flex">
-        <p className="label-eyebrow">Quillmark examination portal</p>
+        <p className="label-eyebrow">TruCBT examination portal</p>
         <div>
           <h1 className="max-w-[18ch] font-serif text-5xl leading-[1.05] tracking-tight">
             The quiet room, ready for you.

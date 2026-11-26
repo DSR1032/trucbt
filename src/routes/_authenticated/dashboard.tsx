@@ -9,9 +9,9 @@ import { formatDuration } from "@/lib/format";
 export const Route = createFileRoute("/_authenticated/dashboard")({
   head: () => ({
     meta: [
-      { title: "Dashboard — Quillmark" },
+      { title: "Dashboard — TruCBT" },
       { name: "description", content: "Manage question papers or sit a timed test." },
-      { property: "og:title", content: "Dashboard — Quillmark" },
+      { property: "og:title", content: "Dashboard — TruCBT" },
       { property: "og:description", content: "Manage question papers or sit a timed test." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

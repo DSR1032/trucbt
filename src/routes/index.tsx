@@ -5,13 +5,13 @@ import { Button } from "@/components/ui/button";
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Quillmark — Turn question papers into online exams" },
+      { title: "TruCBT — Turn question papers into online exams" },
       {
         name: "description",
         content:
           "Upload a question paper PDF, let OCR pull out the questions, review them, and run timed computer-based tests with instant scoring.",
       },
-      { property: "og:title", content: "Quillmark — Turn question papers into online exams" },
+      { property: "og:title", content: "TruCBT — Turn question papers into online exams" },
       {
         property: "og:description",
         content:
@@ -32,10 +32,11 @@ function Landing() {
       <div className="mx-auto max-w-5xl px-6 py-24">
         <p className="label-eyebrow">Examination portal</p>
         <h1 className="mt-4 max-w-[22ch] font-serif text-5xl leading-[1.05] tracking-tight">
-          Paper in. Exam out.
+          TruCBT
         </h1>
+        <p className="mt-4 font-serif text-xl">Paper in. Exam out.</p>
         <p className="mt-5 max-w-[56ch] text-muted-foreground">
-          Upload a question paper as a PDF. Quillmark reads it, files every question, and lets you run
+          Upload a question paper as a PDF. TruCBT reads it, files every question, and lets you run
           it as a timed online test with a live question palette and instant scoring.
         </p>
 

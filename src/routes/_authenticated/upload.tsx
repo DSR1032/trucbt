@@ -19,9 +19,9 @@ import { OPTION_LETTERS } from "@/lib/format";
 export const Route = createFileRoute("/_authenticated/upload")({
   head: () => ({
     meta: [
-      { title: "Upload a paper — Quillmark" },
+      { title: "Upload a paper — TruCBT" },
       { name: "description", content: "Upload a question paper PDF and extract its questions." },
-      { property: "og:title", content: "Upload a paper — Quillmark" },
+      { property: "og:title", content: "Upload a paper — TruCBT" },
       { property: "og:description", content: "Upload a question paper PDF and extract its questions." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

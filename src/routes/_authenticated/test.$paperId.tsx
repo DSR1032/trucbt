@@ -15,9 +15,9 @@ import { formatDuration, OPTION_LETTERS } from "@/lib/format";
 export const Route = createFileRoute("/_authenticated/test/$paperId")({
   head: () => ({
     meta: [
-      { title: "Test in progress — Quillmark" },
+      { title: "Test in progress — TruCBT" },
       { name: "description", content: "Timed computer-based test with a question palette and autosave." },
-      { property: "og:title", content: "Test in progress — Quillmark" },
+      { property: "og:title", content: "Test in progress — TruCBT" },
       {
         property: "og:description",
         content: "Timed computer-based test with a question palette and autosave.",

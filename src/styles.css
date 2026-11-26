@@ -5,7 +5,7 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * Quillmark design system — "quiet examination hall".
+ * TruCBT design system — "quiet examination hall".
  * Paper-toned surfaces, deep ink text, teal invigilator accent,
  * amber for "marked for review", rose for danger/time pressure.
  * All colors are oklch semantic tokens. Never hardcode colors in components.

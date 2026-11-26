@@ -20,10 +20,10 @@ export function AppHeader({ role, email }: { role: AppRole | null; email?: strin
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-5">
         <Link to="/dashboard" className="flex items-center gap-3">
           <span className="grid size-8 place-items-center rounded-md bg-primary font-mono text-xs font-semibold text-primary-foreground">
-            QM
+            TC
           </span>
           <span className="leading-none">
-            <span className="block text-sm font-semibold tracking-tight">Quillmark</span>
+            <span className="block text-sm font-semibold tracking-tight">TruCBT</span>
             <span className="label-eyebrow">Examination portal</span>
           </span>
         </Link>
