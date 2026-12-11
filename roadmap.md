@@ -1,0 +1,3 @@
+- [ ] Add a public, local-only CBT HTML Quick Test page with full/selected question setup.
+- [ ] Add timed answering and an instant local score sheet, including unknown answer keys.
+- [ ] Add links from the welcome screen and signed-in navigation; validate the full guest flow.
