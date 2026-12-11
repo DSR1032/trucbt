@@ -16,7 +16,7 @@ export type Database = {
     Tables: {
       attempts: {
         Row: {
-          answers: Json
+          answers: NonNullable<Json>
           correct_count: number | null
           id: string
           paper_id: string
@@ -27,8 +27,9 @@ export type Database = {
           total_marks: number | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
-          answers?: Json
+          answers?: NonNullable<Json>
           correct_count?: number | null
           id?: string
           paper_id: string
@@ -40,7 +41,7 @@ export type Database = {
           user_id: string
         }
         Update: {
-          answers?: Json
+          answers?: NonNullable<Json>
           correct_count?: number | null
           id?: string
           paper_id?: string
@@ -69,6 +70,7 @@ export type Database = {
           page: number
           paper_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -104,6 +106,7 @@ export type Database = {
           subject: string | null
           title: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by: string
@@ -133,6 +136,7 @@ export type Database = {
           full_name: string | null
           id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email?: string | null
@@ -154,20 +158,21 @@ export type Database = {
           id: string
           marks: number
           ocr_confidence: number | null
-          options: Json
+          options: NonNullable<Json>
           paper_id: string
           position: number
           source_page: number | null
           text: string
           verified: boolean
         }
+        ComputedFields: never
         Insert: {
           correct_index?: number | null
           created_at?: string
           id?: string
           marks?: number
           ocr_confidence?: number | null
-          options?: Json
+          options?: NonNullable<Json>
           paper_id: string
           position?: number
           source_page?: number | null
@@ -180,7 +185,7 @@ export type Database = {
           id?: string
           marks?: number
           ocr_confidence?: number | null
-          options?: Json
+          options?: NonNullable<Json>
           paper_id?: string
           position?: number
           source_page?: number | null
@@ -203,6 +208,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           id?: string
           role: Database["public"]["Enums"]["app_role"]
