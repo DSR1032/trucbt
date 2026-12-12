@@ -1,20 +1,29 @@
+import { useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { useServerFn } from "@tanstack/react-start";
+import { Check, X } from "lucide-react";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
+import { MathText } from "@/components/MathText";
+import { PageViewer } from "@/components/PageViewer";
 import { Button } from "@/components/ui/button";
-import { formatDuration } from "@/lib/format";
+import { getAttemptReview } from "@/lib/exam.functions";
+import { formatDuration, OPTION_LETTERS, splitFigureNotice } from "@/lib/format";
+import { formatScore, getNegativeMarkingLabel, type QuestionOutcome } from "@/lib/scoring";
 
 export const Route = createFileRoute("/_authenticated/results/$attemptId")({
   head: () => ({
     meta: [
       { title: "Result — TruCBT" },
-      { name: "description", content: "Your score, accuracy and time taken for this attempt." },
+      {
+        name: "description",
+        content: "Your score, accuracy, time taken, and question-by-question solution review.",
+      },
       { property: "og:title", content: "Result — TruCBT" },
       {
         property: "og:description",
-        content: "Your score, accuracy and time taken for this attempt.",
+        content: "Your score, accuracy, time taken, and question-by-question solution review.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -23,80 +32,105 @@ export const Route = createFileRoute("/_authenticated/results/$attemptId")({
   component: ResultsPage,
 });
 
+type OutcomeFilter = "all" | QuestionOutcome;
+
 function ResultsPage() {
   const { attemptId } = Route.useParams();
   const { role, user } = useSession();
+  const loadReview = useServerFn(getAttemptReview);
+  const [filter, setFilter] = useState<OutcomeFilter>("all");
+  const [viewerPage, setViewerPage] = useState<number | null | undefined>(undefined);
 
-  const { data: attempt, isLoading } = useQuery({
-    queryKey: ["attempt", attemptId],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("attempts")
-        .select(
-          "id, score, total_marks, correct_count, time_taken_seconds, submitted_at, answers, paper_id, papers(title, subject, duration_minutes)",
-        )
-        .eq("id", attemptId)
-        .single();
-      if (error) throw error;
-      return data;
-    },
+  const {
+    data: review,
+    isLoading,
+    error,
+  } = useQuery({
+    queryKey: ["attempt-review", attemptId],
+    queryFn: () => loadReview({ data: { attemptId } }),
   });
 
-  const paper = attempt?.papers as {
-    title: string;
-    subject: string | null;
-    duration_minutes: number;
-  } | null;
+  const filteredItems = useMemo(() => {
+    const items = review?.items ?? [];
+    if (filter === "all") return items;
+    return items.filter((item) => item.outcome === filter);
+  }, [filter, review?.items]);
 
-  const answered = attempt
-    ? Object.keys((attempt.answers as Record<string, number>) ?? {}).length
-    : 0;
-  const correct = attempt?.correct_count ?? 0;
-  const accuracy = answered > 0 ? Math.round((correct / answered) * 100) : 0;
+  const summary = review?.summary;
+  const attempt = review?.attempt;
+  const paper = review?.paper;
+
+  const attemptedCount = (summary?.correctCount ?? 0) + (summary?.incorrectCount ?? 0);
+  const accuracy =
+    attemptedCount > 0 ? Math.round(((summary?.correctCount ?? 0) / attemptedCount) * 100) : 0;
   const scorePct =
-    attempt && attempt.total_marks
-      ? Math.round(((attempt.score ?? 0) / attempt.total_marks) * 100)
+    summary && summary.totalMarks > 0
+      ? Math.max(0, Math.min(100, Math.round((summary.netScore / summary.totalMarks) * 100)))
       : 0;
 
   return (
     <div className="min-h-screen bg-background">
       <AppHeader role={role} email={user?.email} />
-      <main className="mx-auto max-w-4xl px-5 py-10">
-        <p className="label-eyebrow">Results · Summary</p>
+      <main className="mx-auto max-w-4xl px-4 py-8 sm:px-5 sm:py-10">
+        <p className="label-eyebrow">
+          {attempt
+            ? `Results · ${attempt.examMode === "practice" ? "Practice mode" : "Exam mode"} · ${getNegativeMarkingLabel(attempt.negativeMarking, true)}`
+            : "Results · Summary"}
+        </p>
         <h1 className="mt-2 font-serif text-3xl tracking-tight">
-          {isLoading ? "Loading…" : `Attempt complete — ${paper?.title ?? "Paper"}`}
+          {isLoading ? "Loading…" : paper ? `Attempt complete — ${paper.title}` : "Attempt summary"}
         </h1>
 
-        {attempt ? (
+        {error ? (
+          <div className="panel mt-6 p-6 text-sm text-destructive">
+            {error instanceof Error ? error.message : "Could not load attempt review."}
+          </div>
+        ) : null}
+
+        {review && summary && attempt && paper ? (
           <>
-            <div className="mt-7 grid gap-5 md:grid-cols-3">
-              <div className="panel p-5">
-                <p className="label-eyebrow">Score</p>
+            <div className="mt-7 grid gap-4 md:grid-cols-3">
+              <div className="panel min-w-0 p-5">
+                <p className="label-eyebrow">Net score</p>
                 <p className="mt-2 font-mono text-4xl font-semibold tabular-nums">
-                  {attempt.score ?? 0}
-                  <span className="text-lg text-muted-foreground">/{attempt.total_marks ?? 0}</span>
+                  {formatScore(summary.netScore)}
+                  <span className="text-lg text-muted-foreground">
+                    /{formatScore(summary.totalMarks)}
+                  </span>
                 </p>
                 <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-secondary">
                   <div className="h-full bg-accent" style={{ width: `${scorePct}%` }} />
                 </div>
+                <p className="mt-2.5 text-xs text-muted-foreground">
+                  +{formatScore(summary.positiveMarks)} earned
+                  {summary.negativeMarksDeducted > 0
+                    ? ` · −${formatScore(summary.negativeMarksDeducted)} penalty`
+                    : ""}
+                </p>
               </div>
-              <div className="panel p-5">
+
+              <div className="panel min-w-0 p-5">
                 <p className="label-eyebrow">Accuracy</p>
                 <p className="mt-2 font-mono text-4xl font-semibold tabular-nums">
                   {accuracy}
                   <span className="text-lg text-muted-foreground">%</span>
                 </p>
                 <p className="mt-3 text-xs text-muted-foreground">
-                  {correct} correct of {answered} answered
+                  {summary.correctCount} correct · {summary.incorrectCount} wrong ·{" "}
+                  {summary.unansweredCount} skipped
+                  {summary.ungradedCount > 0 ? ` · ${summary.ungradedCount} ungraded` : ""}
                 </p>
               </div>
-              <div className="panel p-5">
+
+              <div className="panel min-w-0 p-5">
                 <p className="label-eyebrow">Time taken</p>
                 <p className="mt-2 font-mono text-4xl font-semibold tabular-nums">
-                  {formatDuration(attempt.time_taken_seconds ?? 0)}
+                  {formatDuration(attempt.timeTakenSeconds)}
                 </p>
                 <p className="mt-3 text-xs text-muted-foreground">
-                  of {paper?.duration_minutes ?? 0}:00 allotted
+                  {attempt.examMode === "practice"
+                    ? "Untimed practice"
+                    : `of ${paper.durationMinutes}:00 allotted`}
                 </p>
               </div>
             </div>
@@ -109,9 +143,193 @@ function ResultsPage() {
                 <Link to="/dashboard">Back to dashboard</Link>
               </Button>
             </div>
+
+            <section className="mt-10">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="label-eyebrow">Question breakdown</p>
+                  <h2 className="mt-1 font-serif text-2xl tracking-tight">Solution review</h2>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Filter questions by outcome"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {(
+                    [
+                      { key: "all", label: `All (${review.items.length})` },
+                      { key: "incorrect", label: `Incorrect (${summary.incorrectCount})` },
+                      { key: "unanswered", label: `Skipped (${summary.unansweredCount})` },
+                      { key: "correct", label: `Correct (${summary.correctCount})` },
+                      ...(summary.ungradedCount > 0
+                        ? [{ key: "ungraded" as const, label: `No key (${summary.ungradedCount})` }]
+                        : []),
+                    ] as const
+                  ).map((tab) => (
+                    <Button
+                      key={tab.key}
+                      type="button"
+                      size="sm"
+                      variant={filter === tab.key ? "secondary" : "ghost"}
+                      onClick={() => setFilter(tab.key)}
+                    >
+                      {tab.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mt-5 space-y-4">
+                {filteredItems.length === 0 ? (
+                  <div className="panel p-6 text-sm text-muted-foreground">
+                    No questions match this filter.
+                  </div>
+                ) : (
+                  filteredItems.map((item) => {
+                    const { cleanText, figureNotice } = splitFigureNotice(item.text);
+                    const badge =
+                      item.outcome === "correct"
+                        ? {
+                            label: `Correct (+${formatScore(item.earnedMarks)})`,
+                            cls: "bg-accent-soft text-accent",
+                          }
+                        : item.outcome === "incorrect"
+                          ? {
+                              label:
+                                item.earnedMarks < 0
+                                  ? `Incorrect (${formatScore(item.earnedMarks)})`
+                                  : "Incorrect (0)",
+                              cls: "bg-destructive-soft text-destructive",
+                            }
+                          : item.outcome === "ungraded"
+                            ? { label: "No answer key", cls: "bg-warning-soft text-warning" }
+                            : { label: "Skipped (0)", cls: "bg-secondary text-muted-foreground" };
+
+                    return (
+                      <article key={item.id} className="panel min-w-0 p-4 sm:p-5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs text-muted-foreground">
+                              Q{item.position}
+                            </span>
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              · {item.marks} mark{item.marks > 1 ? "s" : ""}
+                            </span>
+                          </div>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${badge.cls}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
+
+                        <div className="mt-3 max-w-[65ch] break-words font-serif text-base leading-relaxed">
+                          <MathText text={cleanText} />
+                        </div>
+
+                        {figureNotice ? (
+                          <div className="mt-3 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-foreground">
+                            <span className="font-mono uppercase tracking-wider text-accent">
+                              Figure:
+                            </span>{" "}
+                            {figureNotice}
+                          </div>
+                        ) : null}
+
+                        {item.source_page ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="mt-3"
+                            onClick={() => setViewerPage(item.source_page)}
+                          >
+                            View original page (p. {item.source_page})
+                          </Button>
+                        ) : null}
+
+                        <div className="mt-4 space-y-2">
+                          {item.options.map((option, index) => {
+                            const isSelected = item.givenIndex === index;
+                            const isCorrect =
+                              item.correctIndex !== null && item.correctIndex === index;
+                            const isWrongChoice =
+                              isSelected && item.correctIndex !== null && !isCorrect;
+
+                            const containerClass = isCorrect
+                              ? "border-accent bg-accent-soft"
+                              : isWrongChoice
+                                ? "border-destructive bg-destructive-soft"
+                                : isSelected
+                                  ? "border-primary bg-secondary/60"
+                                  : "border-border bg-background";
+
+                            const letterClass = isCorrect
+                              ? "bg-accent text-accent-foreground"
+                              : isWrongChoice
+                                ? "bg-destructive text-destructive-foreground"
+                                : "border border-border text-muted-foreground";
+
+                            return (
+                              <div
+                                key={index}
+                                className={`flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-sm ${containerClass}`}
+                              >
+                                <div className="flex min-w-0 flex-1 items-center gap-3">
+                                  <span
+                                    className={`grid size-6 shrink-0 place-items-center rounded-full font-mono text-xs ${letterClass}`}
+                                  >
+                                    {isCorrect ? (
+                                      <Check className="size-3.5" aria-hidden="true" />
+                                    ) : isWrongChoice ? (
+                                      <X className="size-3.5" aria-hidden="true" />
+                                    ) : (
+                                      OPTION_LETTERS[index]
+                                    )}
+                                  </span>
+                                  <span className="min-w-0 flex-1 break-words">
+                                    <MathText text={option} />
+                                  </span>
+                                </div>
+                                {isCorrect && isSelected ? (
+                                  <span className="font-mono text-[11px] font-medium text-accent">
+                                    Your answer · Correct
+                                  </span>
+                                ) : isCorrect ? (
+                                  <span className="font-mono text-[11px] font-medium text-accent">
+                                    Correct answer
+                                  </span>
+                                ) : isWrongChoice ? (
+                                  <span className="font-mono text-[11px] font-medium text-destructive">
+                                    Your answer
+                                  </span>
+                                ) : isSelected ? (
+                                  <span className="font-mono text-[11px] text-muted-foreground">
+                                    Your answer
+                                  </span>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </article>
+                    );
+                  })
+                )}
+              </div>
+            </section>
           </>
         ) : null}
       </main>
+
+      {viewerPage !== undefined && paper ? (
+        <PageViewer
+          key={String(viewerPage)}
+          paperId={paper.id}
+          initialPage={viewerPage}
+          onClose={() => setViewerPage(undefined)}
+        />
+      ) : null}
     </div>
   );
 }

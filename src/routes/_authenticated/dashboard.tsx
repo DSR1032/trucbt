@@ -6,7 +6,15 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
+import { NegativeMarkingSelect } from "@/components/NegativeMarkingSelect";
 import { SearchInput } from "@/components/SearchInput";
+import {
+  formatScore,
+  getNegativeMarkingLabel,
+  isMissingColumnError,
+  normalizeNegativeMarking,
+  type NegativeMarkingMode,
+} from "@/lib/scoring";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -51,6 +59,7 @@ type AdminPaper = {
   duration_minutes: number;
   published: boolean;
   created_at: string;
+  negative_marking: NegativeMarkingMode;
 };
 
 type QuestionStats = {
@@ -95,6 +104,7 @@ function AdminDashboard() {
   const [editTitle, setEditTitle] = useState("");
   const [editSubject, setEditSubject] = useState("");
   const [editDuration, setEditDuration] = useState(180);
+  const [editNegativeMarking, setEditNegativeMarking] = useState<NegativeMarkingMode>("none");
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingPaper, setDeletingPaper] = useState<AdminPaper | null>(null);
   const [busyDelete, setBusyDelete] = useState(false);
@@ -109,10 +119,24 @@ function AdminDashboard() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("papers")
-        .select("id, title, subject, duration_minutes, published, created_at")
+        .select("id, title, subject, duration_minutes, published, created_at, negative_marking")
         .order("created_at", { ascending: false });
+      if (error && isMissingColumnError(error)) {
+        const { data: fallback, error: fallbackError } = await supabase
+          .from("papers")
+          .select("id, title, subject, duration_minutes, published, created_at")
+          .order("created_at", { ascending: false });
+        if (fallbackError) throw fallbackError;
+        return (fallback ?? []).map((p) => ({
+          ...p,
+          negative_marking: "none" as NegativeMarkingMode,
+        }));
+      }
       if (error) throw error;
-      return (data ?? []) as AdminPaper[];
+      return (data ?? []).map((p) => ({
+        ...p,
+        negative_marking: normalizeNegativeMarking(p.negative_marking),
+      }));
     },
   });
 
@@ -193,6 +217,7 @@ function AdminDashboard() {
     setEditTitle(paper.title);
     setEditSubject(paper.subject ?? "");
     setEditDuration(paper.duration_minutes);
+    setEditNegativeMarking(paper.negative_marking);
   }
 
   async function handleSaveEdit(e: React.FormEvent) {
@@ -211,12 +236,33 @@ function AdminDashboard() {
           title: trimmedTitle,
           subject: editSubject.trim() || null,
           duration_minutes: Math.max(1, editDuration),
+          negative_marking: editNegativeMarking,
         })
         .eq("id", editingPaper.id);
-      if (error) throw error;
+      if (error && isMissingColumnError(error)) {
+        const { error: fallbackError } = await supabase
+          .from("papers")
+          .update({
+            title: trimmedTitle,
+            subject: editSubject.trim() || null,
+            duration_minutes: Math.max(1, editDuration),
+          })
+          .eq("id", editingPaper.id);
+        if (fallbackError) throw fallbackError;
+        if (editNegativeMarking !== "none") {
+          toast.info(
+            "Paper updated. Apply migration 0004 in Lovable Cloud to save negative marking.",
+          );
+        } else {
+          toast.success("Paper details updated.");
+        }
+      } else if (error) {
+        throw error;
+      } else {
+        toast.success("Paper details updated.");
+      }
       setEditingPaper(null);
       await refetch();
-      toast.success("Paper details updated.");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not update paper.");
     } finally {
@@ -319,8 +365,12 @@ function AdminDashboard() {
                   </span>
                 </div>
                 <p className="mt-1 font-mono text-xs text-muted-foreground">
-                  {paper.subject ?? "General"} · {stats.total} questions ({stats.verified} verified)
-                  · {paper.duration_minutes} min{created ? ` · Added ${created}` : ""}
+                  {paper.subject ?? "General"} · {stats.total} questions ({stats.verified} verified){" "}
+                  · {paper.duration_minutes} min
+                  {paper.negative_marking !== "none"
+                    ? ` · ${getNegativeMarkingLabel(paper.negative_marking, true)}`
+                    : ""}
+                  {created ? ` · Added ${created}` : ""}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -410,6 +460,11 @@ function AdminDashboard() {
                 onChange={(e) => setEditDuration(Number(e.target.value) || 1)}
               />
             </div>
+            <NegativeMarkingSelect
+              id="edit-paper-negative-marking"
+              value={editNegativeMarking}
+              onChange={setEditNegativeMarking}
+            />
             <DialogFooter className="gap-2 sm:gap-0">
               <Button type="button" variant="outline" onClick={() => setEditingPaper(null)}>
                 Cancel
@@ -569,7 +624,7 @@ function StudentDashboard({ userId }: { userId: string }) {
               </span>
               <span className="flex items-center gap-5 font-mono text-sm tabular-nums">
                 <span>
-                  {attempt.score ?? 0}/{attempt.total_marks ?? 0}
+                  {formatScore(attempt.score ?? 0)}/{formatScore(attempt.total_marks ?? 0)}
                 </span>
                 <span className="text-muted-foreground">
                   {formatDuration(attempt.time_taken_seconds ?? 0)}

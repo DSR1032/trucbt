@@ -17,6 +17,13 @@ import {
 } from "@/components/ui/dialog";
 import { getPublishedPaperSummaries, type PublishedPaperSummary } from "@/lib/exam.functions";
 import { formatDuration } from "@/lib/format";
+import {
+  formatScore,
+  getNegativeMarkingLabel,
+  isMissingColumnError,
+  normalizeExamMode,
+  type ExamMode,
+} from "@/lib/scoring";
 
 export const Route = createFileRoute("/_authenticated/library")({
   head: () => ({
@@ -39,6 +46,7 @@ type LibraryAttempt = {
   submitted_at: string | null;
   score: number | null;
   total_marks: number | null;
+  exam_mode?: string | null;
 };
 
 function Library() {
@@ -46,6 +54,7 @@ function Library() {
   const navigate = useNavigate();
   const loadSummaries = useServerFn(getPublishedPaperSummaries);
   const [selectedPaper, setSelectedPaper] = useState<PublishedPaperSummary | null>(null);
+  const [examMode, setExamMode] = useState<ExamMode>("exam");
   const [search, setSearch] = useState("");
   const [now, setNow] = useState(() => Date.now());
 
@@ -64,9 +73,18 @@ function Library() {
     queryFn: async () => {
       const { data, error: queryError } = await supabase
         .from("attempts")
-        .select("id, paper_id, started_at, submitted_at, score, total_marks")
+        .select("id, paper_id, started_at, submitted_at, score, total_marks, exam_mode")
         .eq("user_id", user?.id ?? "")
         .order("started_at", { ascending: false });
+      if (queryError && isMissingColumnError(queryError)) {
+        const { data: fallback, error: fallbackError } = await supabase
+          .from("attempts")
+          .select("id, paper_id, started_at, submitted_at, score, total_marks")
+          .eq("user_id", user?.id ?? "")
+          .order("started_at", { ascending: false });
+        if (fallbackError) throw fallbackError;
+        return (fallback ?? []) as LibraryAttempt[];
+      }
       if (queryError) throw queryError;
       return (data ?? []) as LibraryAttempt[];
     },
@@ -86,12 +104,11 @@ function Library() {
   const hasLiveAttempt = useMemo(
     () =>
       papers.some((paper) =>
-        attempts.some(
-          (a) =>
-            a.paper_id === paper.id &&
-            a.submitted_at === null &&
-            new Date(a.started_at).getTime() + paper.duration_minutes * 60_000 > now,
-        ),
+        attempts.some((a) => {
+          if (a.paper_id !== paper.id || a.submitted_at !== null) return false;
+          if (normalizeExamMode(a.exam_mode) === "practice") return true;
+          return new Date(a.started_at).getTime() + paper.duration_minutes * 60_000 > now;
+        }),
       ),
     [attempts, now, papers],
   );
@@ -139,20 +156,23 @@ function Library() {
               const paperAttempts = attempts.filter((a) => a.paper_id === paper.id);
               const activeAttempt = paperAttempts.find((a) => {
                 if (a.submitted_at !== null) return false;
+                if (normalizeExamMode(a.exam_mode) === "practice") return true;
                 const deadline = new Date(a.started_at).getTime() + paper.duration_minutes * 60_000;
                 return deadline > now;
               });
-              const remainingSeconds = activeAttempt
-                ? Math.max(
-                    0,
-                    Math.floor(
-                      (new Date(activeAttempt.started_at).getTime() +
-                        paper.duration_minutes * 60_000 -
-                        now) /
-                        1000,
-                    ),
-                  )
-                : null;
+              const activeMode = activeAttempt ? normalizeExamMode(activeAttempt.exam_mode) : null;
+              const remainingSeconds =
+                activeAttempt && activeMode === "exam"
+                  ? Math.max(
+                      0,
+                      Math.floor(
+                        (new Date(activeAttempt.started_at).getTime() +
+                          paper.duration_minutes * 60_000 -
+                          now) /
+                          1000,
+                      ),
+                    )
+                  : null;
               const latestCompleted = paperAttempts.find((a) => a.submitted_at !== null);
 
               return (
@@ -163,15 +183,20 @@ function Library() {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="font-medium tracking-tight">{paper.title}</h2>
-                      {activeAttempt && remainingSeconds !== null ? (
+                      {activeAttempt ? (
                         <span className="rounded-full bg-warning-soft px-2.5 py-0.5 font-mono text-[11px] font-medium text-warning">
-                          In progress · {formatDuration(remainingSeconds)} left
+                          {activeMode === "practice"
+                            ? "Practice in progress"
+                            : `In progress · ${formatDuration(remainingSeconds ?? 0)} left`}
                         </span>
                       ) : null}
                     </div>
                     <p className="mt-1 font-mono text-xs text-muted-foreground">
                       {paper.subject ?? "General"} · {paper.questionCount} questions ·{" "}
                       {paper.totalMarks} marks · {paper.duration_minutes} min
+                      {paper.negativeMarking !== "none"
+                        ? ` · ${getNegativeMarkingLabel(paper.negativeMarking, true)}`
+                        : ""}
                     </p>
                   </div>
 
@@ -179,19 +204,29 @@ function Library() {
                     {latestCompleted ? (
                       <Button variant="outline" size="sm" asChild>
                         <Link to="/results/$attemptId" params={{ attemptId: latestCompleted.id }}>
-                          Last score: {latestCompleted.score ?? 0}/
-                          {latestCompleted.total_marks ?? paper.totalMarks}
+                          Last score: {formatScore(latestCompleted.score ?? 0)}/
+                          {formatScore(latestCompleted.total_marks ?? paper.totalMarks)}
                         </Link>
                       </Button>
                     ) : null}
                     {activeAttempt ? (
                       <Button asChild size="sm">
-                        <Link to="/test/$paperId" params={{ paperId: paper.id }}>
+                        <Link
+                          to="/test/$paperId"
+                          params={{ paperId: paper.id }}
+                          search={activeMode === "practice" ? { mode: "practice" } : {}}
+                        >
                           Resume test
                         </Link>
                       </Button>
                     ) : (
-                      <Button size="sm" onClick={() => setSelectedPaper(paper)}>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setExamMode("exam");
+                          setSelectedPaper(paper);
+                        }}
+                      >
                         Start test
                       </Button>
                     )}
@@ -237,17 +272,57 @@ function Library() {
                 </div>
                 <div>
                   <p className="font-mono text-lg font-semibold tabular-nums">
-                    {selectedPaper.duration_minutes}m
+                    {examMode === "practice" ? "Untimed" : `${selectedPaper.duration_minutes}m`}
                   </p>
                   <p className="font-mono text-[11px] text-muted-foreground">Time limit</p>
                 </div>
               </div>
 
+              <div className="space-y-2">
+                <p className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
+                  Choose mode
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setExamMode("exam")}
+                    aria-pressed={examMode === "exam"}
+                    className={
+                      examMode === "exam"
+                        ? "rounded-lg border border-accent bg-accent-soft p-3 text-left"
+                        : "rounded-lg border border-border bg-background p-3 text-left hover:bg-secondary/50"
+                    }
+                  >
+                    <p className="text-sm font-medium">Timed exam</p>
+                    <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                      {selectedPaper.duration_minutes} min ·{" "}
+                      {getNegativeMarkingLabel(selectedPaper.negativeMarking, true)}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExamMode("practice")}
+                    aria-pressed={examMode === "practice"}
+                    className={
+                      examMode === "practice"
+                        ? "rounded-lg border border-accent bg-accent-soft p-3 text-left"
+                        : "rounded-lg border border-border bg-background p-3 text-left hover:bg-secondary/50"
+                    }
+                  >
+                    <p className="text-sm font-medium">Practice mode</p>
+                    <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                      Untimed · No negative marking
+                    </p>
+                  </button>
+                </div>
+              </div>
+
               <ul className="space-y-2 text-sm text-muted-foreground">
                 <li>
-                  • Your {selectedPaper.duration_minutes}-minute timer starts as soon as you click{" "}
-                  <strong className="font-medium text-foreground">Begin test</strong> and
-                  auto-submits when time reaches zero.
+                  •{" "}
+                  {examMode === "practice"
+                    ? "Practice mode is untimed with no negative marking—submit whenever you are ready to review solutions."
+                    : `Your ${selectedPaper.duration_minutes}-minute timer starts when you click Begin test (${getNegativeMarkingLabel(selectedPaper.negativeMarking)}).`}
                 </li>
                 <li>
                   • Answers auto-save as you click. Use{" "}
@@ -270,11 +345,16 @@ function Library() {
                 <Button
                   onClick={() => {
                     const paperId = selectedPaper.id;
+                    const mode = examMode;
                     setSelectedPaper(null);
-                    void navigate({ to: "/test/$paperId", params: { paperId } });
+                    void navigate({
+                      to: "/test/$paperId",
+                      params: { paperId },
+                      search: mode === "practice" ? { mode: "practice" } : {},
+                    });
                   }}
                 >
-                  Begin test
+                  {examMode === "practice" ? "Begin practice" : "Begin test"}
                 </Button>
               </DialogFooter>
             </>

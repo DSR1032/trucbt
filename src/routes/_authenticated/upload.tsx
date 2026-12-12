@@ -7,7 +7,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
 import { MathText } from "@/components/MathText";
+import { NegativeMarkingSelect } from "@/components/NegativeMarkingSelect";
 import { QuestionOptionsEditor } from "@/components/QuestionOptionsEditor";
+import { isMissingColumnError, type NegativeMarkingMode } from "@/lib/scoring";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -49,6 +51,7 @@ function UploadPage() {
   const [title, setTitle] = useState("");
   const [subject, setSubject] = useState("");
   const [duration, setDuration] = useState(30);
+  const [negativeMarking, setNegativeMarking] = useState<NegativeMarkingMode>("none");
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [questions, setQuestions] = useState<ExtractedQuestion[]>([]);
@@ -99,6 +102,7 @@ function UploadPage() {
       setSourceName(name);
       if (!title) setTitle(structured.title);
       if (structured.subject && !subject) setSubject(structured.subject);
+      if (/gate/i.test(structured.title)) setNegativeMarking("one_third");
       setDuration(structured.durationMinutes);
       setStatus(
         `${structured.questions.length} questions read straight from the page's saved data — exact text, options and the file's answer key.` +
@@ -204,18 +208,39 @@ function UploadPage() {
     }
     setBusy(true);
     try {
-      const { data: paper, error } = await supabase
+      let paper: { id: string } | null = null;
+      const { data: fullPaper, error } = await supabase
         .from("papers")
         .insert({
           title: title.trim(),
           subject: subject.trim() || null,
           duration_minutes: duration,
+          negative_marking: negativeMarking,
           source_filename: sourceName ?? file?.name ?? null,
           created_by: user.id,
         })
         .select("id")
         .single();
-      if (error) throw error;
+      if (error && isMissingColumnError(error)) {
+        const { data: fallbackPaper, error: fallbackError } = await supabase
+          .from("papers")
+          .insert({
+            title: title.trim(),
+            subject: subject.trim() || null,
+            duration_minutes: duration,
+            source_filename: sourceName ?? file?.name ?? null,
+            created_by: user.id,
+          })
+          .select("id")
+          .single();
+        if (fallbackError) throw fallbackError;
+        paper = fallbackPaper;
+      } else if (error) {
+        throw error;
+      } else {
+        paper = fullPaper;
+      }
+      if (!paper) throw new Error("Could not save the paper.");
 
       const rows = questions.map((q, index) => ({
         paper_id: paper.id,
@@ -399,6 +424,11 @@ function UploadPage() {
                     onChange={(e) => setDuration(Number(e.target.value) || 1)}
                   />
                 </div>
+                <NegativeMarkingSelect
+                  id="upload-negative-marking"
+                  value={negativeMarking}
+                  onChange={setNegativeMarking}
+                />
               </div>
             </div>
 

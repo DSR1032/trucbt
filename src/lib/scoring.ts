@@ -1,0 +1,183 @@
+export type NegativeMarkingMode = "none" | "one_third" | "one_fourth" | "one_half";
+export type ExamMode = "exam" | "practice";
+
+export const NEGATIVE_MARKING_OPTIONS: Array<{
+  value: NegativeMarkingMode;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: "none", label: "No negative marking", shortLabel: "No negative marking" },
+  { value: "one_third", label: "−1/3 mark per wrong answer (GATE)", shortLabel: "−1/3 wrong" },
+  { value: "one_fourth", label: "−1/4 mark per wrong answer", shortLabel: "−1/4 wrong" },
+  { value: "one_half", label: "−1/2 mark per wrong answer", shortLabel: "−1/2 wrong" },
+];
+
+export function normalizeNegativeMarking(value: string | null | undefined): NegativeMarkingMode {
+  if (value === "one_third" || value === "one_fourth" || value === "one_half") return value;
+  return "none";
+}
+
+export function normalizeExamMode(value: string | null | undefined): ExamMode {
+  return value === "practice" ? "practice" : "exam";
+}
+
+export function negativeMarkingRatio(mode: NegativeMarkingMode): number {
+  switch (mode) {
+    case "one_third":
+      return 1 / 3;
+    case "one_fourth":
+      return 0.25;
+    case "one_half":
+      return 0.5;
+    case "none":
+      return 0;
+  }
+}
+
+export function getNegativeMarkingLabel(mode: NegativeMarkingMode, short = false): string {
+  const option = NEGATIVE_MARKING_OPTIONS.find((item) => item.value === mode);
+  if (!option) return "No negative marking";
+  return short ? option.shortLabel : option.label;
+}
+
+export function roundScore(value: number): number {
+  const rounded = Math.round(value * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function formatScore(value: number): string {
+  const rounded = roundScore(value);
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/\.?0+$/, "");
+}
+
+/** True when Supabase/PostgREST reports an unmigrated column (`0004` not yet applied). */
+export function isMissingColumnError(
+  error: { code?: string | null; message?: string | null } | null | undefined,
+): boolean {
+  if (!error) return false;
+  const msg = error.message ?? "";
+  return (
+    error.code === "42703" ||
+    error.code === "PGRST204" ||
+    /column .* does not exist/i.test(msg) ||
+    /could not find .* column/i.test(msg)
+  );
+}
+
+/** True when `attempts.score` is still INTEGER in Postgres (`0004` not yet applied). */
+export function isIntegerColumnError(
+  error: { code?: string | null; message?: string | null } | null | undefined,
+): boolean {
+  if (!error) return false;
+  return (
+    error.code === "22P02" && /invalid input syntax for type integer/i.test(error.message ?? "")
+  );
+}
+
+export type GradableQuestion = {
+  id: string;
+  marks: number;
+  correct_index: number | null;
+};
+
+export type QuestionOutcome = "correct" | "incorrect" | "unanswered" | "ungraded";
+
+export type GradedQuestionResult = {
+  questionId: string;
+  outcome: QuestionOutcome;
+  givenIndex: number | null;
+  earnedMarks: number;
+};
+
+export type ExamScoreBreakdown = {
+  netScore: number;
+  positiveMarks: number;
+  negativeMarksDeducted: number;
+  totalMarks: number;
+  correctCount: number;
+  incorrectCount: number;
+  unansweredCount: number;
+  ungradedCount: number;
+  resultsByQuestionId: Record<string, GradedQuestionResult>;
+};
+
+export function gradeQuestions(params: {
+  questions: GradableQuestion[];
+  answers: Record<string, number>;
+  negativeMarking: NegativeMarkingMode;
+  examMode: ExamMode;
+}): ExamScoreBreakdown {
+  const { questions, answers, negativeMarking, examMode } = params;
+  const penaltyRatio = examMode === "practice" ? 0 : negativeMarkingRatio(negativeMarking);
+
+  let positiveRaw = 0;
+  let penaltyRaw = 0;
+  let totalMarks = 0;
+  let correctCount = 0;
+  let incorrectCount = 0;
+  let unansweredCount = 0;
+  let ungradedCount = 0;
+  const resultsByQuestionId: Record<string, GradedQuestionResult> = {};
+
+  for (const question of questions) {
+    totalMarks += question.marks;
+    const given = answers[question.id];
+    const givenIndex = typeof given === "number" ? given : null;
+
+    if (question.correct_index === null) {
+      ungradedCount += 1;
+      resultsByQuestionId[question.id] = {
+        questionId: question.id,
+        outcome: "ungraded",
+        givenIndex,
+        earnedMarks: 0,
+      };
+      continue;
+    }
+
+    if (givenIndex === null) {
+      unansweredCount += 1;
+      resultsByQuestionId[question.id] = {
+        questionId: question.id,
+        outcome: "unanswered",
+        givenIndex: null,
+        earnedMarks: 0,
+      };
+      continue;
+    }
+
+    if (givenIndex === question.correct_index) {
+      correctCount += 1;
+      positiveRaw += question.marks;
+      resultsByQuestionId[question.id] = {
+        questionId: question.id,
+        outcome: "correct",
+        givenIndex,
+        earnedMarks: roundScore(question.marks),
+      };
+      continue;
+    }
+
+    incorrectCount += 1;
+    const penalty = question.marks * penaltyRatio;
+    penaltyRaw += penalty;
+    resultsByQuestionId[question.id] = {
+      questionId: question.id,
+      outcome: "incorrect",
+      givenIndex,
+      earnedMarks: penalty > 0 ? -roundScore(penalty) : 0,
+    };
+  }
+
+  return {
+    netScore: roundScore(positiveRaw - penaltyRaw),
+    positiveMarks: roundScore(positiveRaw),
+    negativeMarksDeducted: roundScore(penaltyRaw),
+    totalMarks: roundScore(totalMarks),
+    correctCount,
+    incorrectCount,
+    unansweredCount,
+    ungradedCount,
+    resultsByQuestionId,
+  };
+}

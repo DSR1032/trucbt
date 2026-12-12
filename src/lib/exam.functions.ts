@@ -1,6 +1,17 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import {
+  gradeQuestions,
+  isIntegerColumnError,
+  isMissingColumnError,
+  normalizeExamMode,
+  normalizeNegativeMarking,
+  type ExamMode,
+  type ExamScoreBreakdown,
+  type NegativeMarkingMode,
+  type QuestionOutcome,
+} from "@/lib/scoring";
 
 export type ExtractedQuestion = {
   text: string;
@@ -28,6 +39,49 @@ export type PublishedPaperSummary = {
   created_at: string;
   questionCount: number;
   totalMarks: number;
+  negativeMarking: NegativeMarkingMode;
+};
+
+export type ExamPaperInfo = {
+  id: string;
+  title: string;
+  subject: string | null;
+  duration_minutes: number;
+  negativeMarking: NegativeMarkingMode;
+};
+
+export type ReviewQuestionItem = {
+  id: string;
+  position: number;
+  text: string;
+  options: string[];
+  correctIndex: number | null;
+  givenIndex: number | null;
+  marks: number;
+  earnedMarks: number;
+  outcome: QuestionOutcome;
+  source_page: number | null;
+};
+
+export type AttemptReviewPayload = {
+  attempt: {
+    id: string;
+    paperId: string;
+    startedAt: string;
+    submittedAt: string;
+    timeTakenSeconds: number;
+    examMode: ExamMode;
+    negativeMarking: NegativeMarkingMode;
+  };
+  paper: {
+    id: string;
+    title: string;
+    subject: string | null;
+    durationMinutes: number;
+    negativeMarking: NegativeMarkingMode;
+  };
+  summary: Omit<ExamScoreBreakdown, "resultsByQuestionId">;
+  items: ReviewQuestionItem[];
 };
 
 const extractSchema = z
@@ -195,12 +249,35 @@ export const getPublishedPaperSummaries = createServerFn({ method: "POST" })
   .handler(async (): Promise<{ papers: PublishedPaperSummary[] }> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const { data: papers, error: papersError } = await supabaseAdmin
+    let papers: Array<{
+      id: string;
+      title: string;
+      subject: string | null;
+      duration_minutes: number;
+      created_at: string;
+      negative_marking?: string | null;
+    }> | null = null;
+
+    const { data: fullPapers, error: papersError } = await supabaseAdmin
       .from("papers")
-      .select("id, title, subject, duration_minutes, created_at")
+      .select("id, title, subject, duration_minutes, created_at, negative_marking")
       .eq("published", true)
       .order("created_at", { ascending: false });
-    if (papersError) throw papersError;
+
+    if (papersError && isMissingColumnError(papersError)) {
+      const { data: fallbackPapers, error: fallbackError } = await supabaseAdmin
+        .from("papers")
+        .select("id, title, subject, duration_minutes, created_at")
+        .eq("published", true)
+        .order("created_at", { ascending: false });
+      if (fallbackError) throw fallbackError;
+      papers = fallbackPapers;
+    } else if (papersError) {
+      throw papersError;
+    } else {
+      papers = fullPapers;
+    }
+
     if (!papers || papers.length === 0) return { papers: [] };
 
     const paperIds = papers.map((p) => p.id);
@@ -229,6 +306,7 @@ export const getPublishedPaperSummaries = createServerFn({ method: "POST" })
           created_at: p.created_at,
           questionCount: entry.count,
           totalMarks: entry.marks,
+          negativeMarking: normalizeNegativeMarking(p.negative_marking),
         };
       }),
     };
@@ -238,15 +316,38 @@ export const getPublishedPaperSummaries = createServerFn({ method: "POST" })
 export const getExamQuestions = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => z.object({ paperId: z.string().uuid() }).parse(input))
-  .handler(async ({ data }): Promise<{ questions: ExamQuestion[] }> => {
+  .handler(async ({ data }): Promise<{ paper: ExamPaperInfo; questions: ExamQuestion[] }> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const { data: paper, error: paperError } = await supabaseAdmin
+    let paper: {
+      id: string;
+      title: string;
+      subject: string | null;
+      duration_minutes: number;
+      published: boolean;
+      negative_marking?: string | null;
+    } | null = null;
+
+    const { data: fullPaper, error: paperError } = await supabaseAdmin
       .from("papers")
-      .select("id, published")
+      .select("id, title, subject, duration_minutes, published, negative_marking")
       .eq("id", data.paperId)
       .maybeSingle();
-    if (paperError) throw paperError;
+
+    if (paperError && isMissingColumnError(paperError)) {
+      const { data: fallbackPaper, error: fallbackError } = await supabaseAdmin
+        .from("papers")
+        .select("id, title, subject, duration_minutes, published")
+        .eq("id", data.paperId)
+        .maybeSingle();
+      if (fallbackError) throw fallbackError;
+      paper = fallbackPaper;
+    } else if (paperError) {
+      throw paperError;
+    } else {
+      paper = fullPaper;
+    }
+
     if (!paper || !paper.published) throw new Error("This paper is not available.");
 
     const { data: rows, error } = await supabaseAdmin
@@ -257,6 +358,13 @@ export const getExamQuestions = createServerFn({ method: "POST" })
     if (error) throw error;
 
     return {
+      paper: {
+        id: paper.id,
+        title: paper.title,
+        subject: paper.subject,
+        duration_minutes: paper.duration_minutes,
+        negativeMarking: normalizeNegativeMarking(paper.negative_marking),
+      },
       questions: (rows ?? []).map((row) => ({
         id: row.id,
         position: row.position,
@@ -276,20 +384,65 @@ export const submitAttempt = createServerFn({ method: "POST" })
       .object({
         attemptId: z.string().uuid(),
         answers: z.record(z.string(), z.number().int()),
+        examMode: z.enum(["exam", "practice"]).optional(),
       })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const { data: attempt, error: attemptError } = await supabaseAdmin
+    let attempt: {
+      id: string;
+      user_id: string;
+      paper_id: string;
+      started_at: string;
+      submitted_at: string | null;
+      exam_mode?: string | null;
+      negative_marking?: string | null;
+    } | null = null;
+
+    const { data: fullAttempt, error: attemptError } = await supabaseAdmin
       .from("attempts")
-      .select("id, user_id, paper_id, started_at, submitted_at")
+      .select("id, user_id, paper_id, started_at, submitted_at, exam_mode, negative_marking")
       .eq("id", data.attemptId)
       .maybeSingle();
-    if (attemptError) throw attemptError;
+
+    if (attemptError && isMissingColumnError(attemptError)) {
+      const { data: fallbackAttempt, error: fallbackError } = await supabaseAdmin
+        .from("attempts")
+        .select("id, user_id, paper_id, started_at, submitted_at")
+        .eq("id", data.attemptId)
+        .maybeSingle();
+      if (fallbackError) throw fallbackError;
+      attempt = fallbackAttempt;
+    } else if (attemptError) {
+      throw attemptError;
+    } else {
+      attempt = fullAttempt;
+    }
+
     if (!attempt || attempt.user_id !== context.userId) throw new Error("Attempt not found.");
     if (attempt.submitted_at) return { attemptId: attempt.id, alreadySubmitted: true };
+
+    let paperNegativeMarking: NegativeMarkingMode = normalizeNegativeMarking(
+      attempt.negative_marking,
+    );
+    const { data: paperRow, error: paperErr } = await supabaseAdmin
+      .from("papers")
+      .select("negative_marking")
+      .eq("id", attempt.paper_id)
+      .maybeSingle();
+    if (!paperErr && paperRow) {
+      paperNegativeMarking = normalizeNegativeMarking(paperRow.negative_marking);
+    } else if (paperErr && !isMissingColumnError(paperErr)) {
+      throw paperErr;
+    }
+
+    const effectiveExamMode = normalizeExamMode(data.examMode ?? attempt.exam_mode);
+    const effectiveNegativeMarking =
+      attempt.negative_marking && attempt.negative_marking !== "none"
+        ? normalizeNegativeMarking(attempt.negative_marking)
+        : paperNegativeMarking;
 
     const { data: questions, error: questionsError } = await supabaseAdmin
       .from("questions")
@@ -297,17 +450,12 @@ export const submitAttempt = createServerFn({ method: "POST" })
       .eq("paper_id", attempt.paper_id);
     if (questionsError) throw questionsError;
 
-    let score = 0;
-    let correctCount = 0;
-    let totalMarks = 0;
-    for (const question of questions ?? []) {
-      totalMarks += question.marks;
-      const given = data.answers[question.id];
-      if (question.correct_index !== null && given === question.correct_index) {
-        score += question.marks;
-        correctCount += 1;
-      }
-    }
+    const breakdown = gradeQuestions({
+      questions: questions ?? [],
+      answers: data.answers,
+      negativeMarking: effectiveNegativeMarking,
+      examMode: effectiveExamMode,
+    });
 
     const submittedAt = new Date();
     const timeTaken = Math.max(
@@ -320,13 +468,192 @@ export const submitAttempt = createServerFn({ method: "POST" })
       .update({
         answers: data.answers,
         submitted_at: submittedAt.toISOString(),
-        score,
-        total_marks: totalMarks,
-        correct_count: correctCount,
+        score: breakdown.netScore,
+        total_marks: breakdown.totalMarks,
+        correct_count: breakdown.correctCount,
         time_taken_seconds: timeTaken,
+        exam_mode: effectiveExamMode,
+        negative_marking: effectiveNegativeMarking,
       })
       .eq("id", attempt.id);
-    if (updateError) throw updateError;
+
+    if (updateError) {
+      if (isMissingColumnError(updateError) || isIntegerColumnError(updateError)) {
+        const { error: fallbackUpdateError } = await supabaseAdmin
+          .from("attempts")
+          .update({
+            answers: data.answers,
+            submitted_at: submittedAt.toISOString(),
+            score: Math.round(breakdown.netScore),
+            total_marks: Math.round(breakdown.totalMarks),
+            correct_count: breakdown.correctCount,
+            time_taken_seconds: timeTaken,
+          })
+          .eq("id", attempt.id);
+        if (fallbackUpdateError) throw fallbackUpdateError;
+      } else {
+        throw updateError;
+      }
+    }
 
     return { attemptId: attempt.id, alreadySubmitted: false };
+  });
+
+/** Signed-in owner/admin: full question-by-question solution breakdown after submission. */
+export const getAttemptReview = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => z.object({ attemptId: z.string().uuid() }).parse(input))
+  .handler(async ({ data, context }): Promise<AttemptReviewPayload> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    let attempt: {
+      id: string;
+      user_id: string;
+      paper_id: string;
+      started_at: string;
+      submitted_at: string | null;
+      answers: unknown;
+      time_taken_seconds: number | null;
+      exam_mode?: string | null;
+      negative_marking?: string | null;
+    } | null = null;
+
+    const { data: fullAttempt, error: attemptError } = await supabaseAdmin
+      .from("attempts")
+      .select(
+        "id, user_id, paper_id, started_at, submitted_at, answers, time_taken_seconds, exam_mode, negative_marking",
+      )
+      .eq("id", data.attemptId)
+      .maybeSingle();
+
+    if (attemptError && isMissingColumnError(attemptError)) {
+      const { data: fallbackAttempt, error: fallbackError } = await supabaseAdmin
+        .from("attempts")
+        .select("id, user_id, paper_id, started_at, submitted_at, answers, time_taken_seconds")
+        .eq("id", data.attemptId)
+        .maybeSingle();
+      if (fallbackError) throw fallbackError;
+      attempt = fallbackAttempt;
+    } else if (attemptError) {
+      throw attemptError;
+    } else {
+      attempt = fullAttempt;
+    }
+
+    if (!attempt) throw new Error("Attempt not found.");
+
+    if (attempt.user_id !== context.userId) {
+      const { data: isAdmin } = await context.supabase.rpc("has_role", {
+        _user_id: context.userId,
+        _role: "admin",
+      });
+      if (!isAdmin) throw new Error("Attempt not found.");
+    }
+
+    if (!attempt.submitted_at) {
+      throw new Error("Complete and submit the test before reviewing solutions.");
+    }
+
+    let paper: {
+      id: string;
+      title: string;
+      subject: string | null;
+      duration_minutes: number;
+      negative_marking?: string | null;
+    } | null = null;
+
+    const { data: fullPaper, error: paperError } = await supabaseAdmin
+      .from("papers")
+      .select("id, title, subject, duration_minutes, negative_marking")
+      .eq("id", attempt.paper_id)
+      .maybeSingle();
+
+    if (paperError && isMissingColumnError(paperError)) {
+      const { data: fallbackPaper, error: fallbackError } = await supabaseAdmin
+        .from("papers")
+        .select("id, title, subject, duration_minutes")
+        .eq("id", attempt.paper_id)
+        .maybeSingle();
+      if (fallbackError) throw fallbackError;
+      paper = fallbackPaper;
+    } else if (paperError) {
+      throw paperError;
+    } else {
+      paper = fullPaper;
+    }
+
+    if (!paper) throw new Error("Paper not found.");
+
+    const { data: questionRows, error: questionsError } = await supabaseAdmin
+      .from("questions")
+      .select("id, position, text, options, correct_index, marks, source_page")
+      .eq("paper_id", attempt.paper_id)
+      .order("position", { ascending: true });
+    if (questionsError) throw questionsError;
+
+    const answers =
+      attempt.answers && typeof attempt.answers === "object" && !Array.isArray(attempt.answers)
+        ? (attempt.answers as Record<string, number>)
+        : {};
+
+    const examMode = normalizeExamMode(attempt.exam_mode);
+    const paperNegativeMarking = normalizeNegativeMarking(paper.negative_marking);
+    const attemptNegativeMarking =
+      attempt.negative_marking && attempt.negative_marking !== "none"
+        ? normalizeNegativeMarking(attempt.negative_marking)
+        : paperNegativeMarking;
+
+    const questions = (questionRows ?? []).map((q) => ({
+      id: q.id,
+      position: q.position,
+      text: q.text,
+      options: Array.isArray(q.options) ? (q.options as string[]) : [],
+      correct_index: q.correct_index,
+      marks: q.marks,
+      source_page: q.source_page,
+    }));
+
+    const { resultsByQuestionId, ...summary } = gradeQuestions({
+      questions,
+      answers,
+      negativeMarking: attemptNegativeMarking,
+      examMode,
+    });
+
+    const items: ReviewQuestionItem[] = questions.map((q) => {
+      const graded = resultsByQuestionId[q.id];
+      return {
+        id: q.id,
+        position: q.position,
+        text: q.text,
+        options: q.options,
+        correctIndex: q.correct_index,
+        givenIndex: graded?.givenIndex ?? null,
+        marks: q.marks,
+        earnedMarks: graded?.earnedMarks ?? 0,
+        outcome: graded?.outcome ?? "unanswered",
+        source_page: q.source_page,
+      };
+    });
+
+    return {
+      attempt: {
+        id: attempt.id,
+        paperId: attempt.paper_id,
+        startedAt: attempt.started_at,
+        submittedAt: attempt.submitted_at,
+        timeTakenSeconds: attempt.time_taken_seconds ?? 0,
+        examMode,
+        negativeMarking: attemptNegativeMarking,
+      },
+      paper: {
+        id: paper.id,
+        title: paper.title,
+        subject: paper.subject,
+        durationMinutes: paper.duration_minutes,
+        negativeMarking: paperNegativeMarking,
+      },
+      summary,
+      items,
+    };
   });

@@ -23,8 +23,18 @@ import {
 import { Button } from "@/components/ui/button";
 import { getExamQuestions, submitAttempt, type ExamQuestion } from "@/lib/exam.functions";
 import { formatDuration, OPTION_LETTERS, splitFigureNotice } from "@/lib/format";
+import {
+  getNegativeMarkingLabel,
+  isMissingColumnError,
+  normalizeExamMode,
+  normalizeNegativeMarking,
+  type ExamMode,
+  type NegativeMarkingMode,
+} from "@/lib/scoring";
 
 export const Route = createFileRoute("/_authenticated/test/$paperId")({
+  validateSearch: (search: Record<string, unknown>): { mode?: ExamMode } =>
+    search["mode"] === "practice" ? { mode: "practice" } : {},
   head: () => ({
     meta: [
       { title: "Test in progress — TruCBT" },
@@ -44,10 +54,18 @@ export const Route = createFileRoute("/_authenticated/test/$paperId")({
   component: TestRunner,
 });
 
-type AttemptRow = { id: string; started_at: string; answers: Record<string, number> };
+type AttemptRow = {
+  id: string;
+  started_at: string;
+  answers: Record<string, number>;
+  examMode: ExamMode;
+  negativeMarking: NegativeMarkingMode;
+};
 
 function TestRunner() {
   const { paperId } = Route.useParams();
+  const search = Route.useSearch();
+  const requestedMode: ExamMode = search.mode === "practice" ? "practice" : "exam";
   const { role, user } = useSession();
   const navigate = useNavigate();
   const loadQuestions = useServerFn(getExamQuestions);
@@ -66,34 +84,31 @@ function TestRunner() {
   const [calcOpen, setCalcOpen] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
 
-  const { data: paper } = useQuery({
-    queryKey: ["exam-paper", paperId],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("papers")
-        .select("id, title, subject, duration_minutes")
-        .eq("id", paperId)
-        .single();
-      if (error) throw error;
-      return data;
-    },
-  });
-
   const { data: questionData } = useQuery({
     queryKey: ["exam-questions", paperId],
     queryFn: () => loadQuestions({ data: { paperId } }),
   });
 
-  const questions: ExamQuestion[] = useMemo(() => questionData?.questions ?? [], [questionData]);
+  const paper = questionData?.paper;
+  const rawQuestions = questionData?.questions;
+  const questions: ExamQuestion[] = useMemo(() => rawQuestions ?? [], [rawQuestions]);
 
-  // Start (or resume) an attempt.
+  // Start (or resume) an attempt once paper metadata is loaded.
   useEffect(() => {
-    if (!user) return;
+    if (!user || !paper) return;
     let active = true;
     (async () => {
-      const { data: existing } = await supabase
+      let existing: {
+        id: string;
+        started_at: string;
+        answers: unknown;
+        exam_mode?: string | null;
+        negative_marking?: string | null;
+      } | null = null;
+
+      const { data: fullExisting, error: existingErr } = await supabase
         .from("attempts")
-        .select("id, started_at, answers")
+        .select("id, started_at, answers, exam_mode, negative_marking")
         .eq("paper_id", paperId)
         .eq("user_id", user.id)
         .is("submitted_at", null)
@@ -101,13 +116,34 @@ function TestRunner() {
         .limit(1)
         .maybeSingle();
 
+      if (existingErr && isMissingColumnError(existingErr)) {
+        const { data: fallbackExisting } = await supabase
+          .from("attempts")
+          .select("id, started_at, answers")
+          .eq("paper_id", paperId)
+          .eq("user_id", user.id)
+          .is("submitted_at", null)
+          .order("started_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        existing = fallbackExisting;
+      } else {
+        existing = fullExisting;
+      }
+
       if (!active) return;
 
       if (existing) {
-        const row = {
+        const existingMode = normalizeExamMode(existing.exam_mode ?? requestedMode);
+        const row: AttemptRow = {
           id: existing.id,
           started_at: existing.started_at,
           answers: (existing.answers as Record<string, number>) ?? {},
+          examMode: existingMode,
+          negativeMarking:
+            existing.negative_marking && existing.negative_marking !== "none"
+              ? normalizeNegativeMarking(existing.negative_marking)
+              : paper.negativeMarking,
         };
         setAttempt(row);
         if (Object.keys(latestAnswersRef.current).length === 0) {
@@ -122,18 +158,45 @@ function TestRunner() {
         return;
       }
 
-      const { data: created, error } = await supabase
+      let created: { id: string; started_at: string } | null = null;
+      const { data: fullCreated, error } = await supabase
         .from("attempts")
-        .insert({ paper_id: paperId, user_id: user.id })
-        .select("id, started_at, answers")
+        .insert({
+          paper_id: paperId,
+          user_id: user.id,
+          exam_mode: requestedMode,
+          negative_marking: paper.negativeMarking,
+        })
+        .select("id, started_at")
         .single();
-      if (error) {
+
+      if (error && isMissingColumnError(error)) {
+        const { data: fallbackCreated, error: fallbackErr } = await supabase
+          .from("attempts")
+          .insert({ paper_id: paperId, user_id: user.id })
+          .select("id, started_at")
+          .single();
+        if (fallbackErr) {
+          toast.error(fallbackErr.message);
+          return;
+        }
+        created = fallbackCreated;
+      } else if (error) {
         toast.error(error.message);
         return;
+      } else {
+        created = fullCreated;
       }
-      if (!active) return;
+
+      if (!active || !created) return;
       const initialAnswers = latestAnswersRef.current;
-      setAttempt({ id: created.id, started_at: created.started_at, answers: initialAnswers });
+      setAttempt({
+        id: created.id,
+        started_at: created.started_at,
+        answers: initialAnswers,
+        examMode: requestedMode,
+        negativeMarking: paper.negativeMarking,
+      });
       if (Object.keys(initialAnswers).length > 0) {
         void supabase.from("attempts").update({ answers: initialAnswers }).eq("id", created.id);
       }
@@ -141,19 +204,25 @@ function TestRunner() {
     return () => {
       active = false;
     };
-  }, [paperId, user]);
+  }, [paper, paperId, requestedMode, user]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
+  const activeMode = attempt?.examMode ?? requestedMode;
+  const activeNegativeMarking = attempt?.negativeMarking ?? paper?.negativeMarking ?? "none";
+
   const deadline = useMemo(() => {
-    if (!attempt || !paper) return null;
+    if (!attempt || !paper || activeMode === "practice") return null;
     return new Date(attempt.started_at).getTime() + paper.duration_minutes * 60_000;
-  }, [attempt, paper]);
+  }, [activeMode, attempt, paper]);
 
   const secondsLeft = deadline ? Math.max(0, Math.floor((deadline - now) / 1000)) : null;
+  const elapsedSeconds = attempt
+    ? Math.max(0, Math.floor((now - new Date(attempt.started_at).getTime()) / 1000))
+    : 0;
 
   const handleSubmit = useCallback(
     async (auto = false) => {
@@ -161,7 +230,7 @@ function TestRunner() {
       submittedRef.current = true;
       setSubmitting(true);
       try {
-        await submit({ data: { attemptId: attempt.id, answers } });
+        await submit({ data: { attemptId: attempt.id, answers, examMode: attempt.examMode } });
         if (auto) toast.info("Time is up — your test was submitted.");
         navigate({ to: "/results/$attemptId", params: { attemptId: attempt.id } });
       } catch (error) {
@@ -175,8 +244,10 @@ function TestRunner() {
   );
 
   useEffect(() => {
-    if (secondsLeft === 0 && attempt && !submittedRef.current) void handleSubmit(true);
-  }, [secondsLeft, attempt, handleSubmit]);
+    if (activeMode === "exam" && secondsLeft === 0 && attempt && !submittedRef.current) {
+      void handleSubmit(true);
+    }
+  }, [activeMode, secondsLeft, attempt, handleSubmit]);
 
   async function persistAnswers(next: Record<string, number>) {
     latestAnswersRef.current = next;
@@ -237,7 +308,11 @@ function TestRunner() {
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-5 sm:py-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
-            <p className="label-eyebrow">Student mode · Test runner</p>
+            <p className="label-eyebrow">
+              {activeMode === "practice"
+                ? "Practice mode · Untimed · No negative marking"
+                : `Exam mode · ${getNegativeMarkingLabel(activeNegativeMarking, true)}`}
+            </p>
             <h1 className="mt-1 break-words font-serif text-2xl tracking-tight">
               {paper?.title ?? "Test"}
             </h1>
@@ -254,15 +329,21 @@ function TestRunner() {
               Calculator
             </Button>
             <div className="text-right">
-              <p className="label-eyebrow">Time remaining</p>
+              <p className="label-eyebrow">
+                {activeMode === "practice" ? "Elapsed time" : "Time remaining"}
+              </p>
               <p
                 className={
-                  secondsLeft !== null && secondsLeft < 60
+                  activeMode === "exam" && secondsLeft !== null && secondsLeft < 60
                     ? "font-mono text-2xl font-semibold tabular-nums text-destructive"
                     : "font-mono text-2xl font-semibold tabular-nums"
                 }
               >
-                {secondsLeft === null ? "--:--" : formatDuration(secondsLeft)}
+                {activeMode === "practice"
+                  ? formatDuration(elapsedSeconds)
+                  : secondsLeft === null
+                    ? "--:--"
+                    : formatDuration(secondsLeft)}
               </p>
             </div>
           </div>
