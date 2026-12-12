@@ -20,6 +20,16 @@ export type ExamQuestion = {
   source_page: number | null;
 };
 
+export type PublishedPaperSummary = {
+  id: string;
+  title: string;
+  subject: string | null;
+  duration_minutes: number;
+  created_at: string;
+  questionCount: number;
+  totalMarks: number;
+};
+
 const extractSchema = z
   .object({
     pages: z.array(z.string()).max(4).optional(),
@@ -47,7 +57,8 @@ export const fetchPageHtml = createServerFn({ method: "POST" })
     } catch {
       return { html: "", error: "That doesn't look like a valid web link." };
     }
-    if (!["http:", "https:"].includes(url.protocol)) return { html: "", error: "Only web links are supported." };
+    if (!["http:", "https:"].includes(url.protocol))
+      return { html: "", error: "Only web links are supported." };
     try {
       const res = await fetch(url.toString(), {
         headers: {
@@ -59,16 +70,28 @@ export const fetchPageHtml = createServerFn({ method: "POST" })
         redirect: "follow",
       });
       if (res.status === 401 || res.status === 403)
-        return { html: "", error: "That site blocked the request or needs a login. Open the test, press Ctrl+S, and upload the saved file." };
-      if (res.status === 404) return { html: "", error: "That page wasn't found (404). Check the link." };
+        return {
+          html: "",
+          error:
+            "That site blocked the request or needs a login. Open the test, press Ctrl+S, and upload the saved file.",
+        };
+      if (res.status === 404)
+        return { html: "", error: "That page wasn't found (404). Check the link." };
       if (!res.ok) return { html: "", error: `The page answered with status ${res.status}.` };
       const html = await res.text();
       if (/cf-challenge|Just a moment\.\.\.|challenge-platform/i.test(html) && html.length < 30000)
-        return { html: "", error: "That site uses a bot check. Open the test, press Ctrl+S, and upload the saved file." };
+        return {
+          html: "",
+          error:
+            "That site uses a bot check. Open the test, press Ctrl+S, and upload the saved file.",
+        };
       return { html: html.slice(0, 3_000_000), error: null };
     } catch (err) {
       console.error("fetchPageHtml failed", err);
-      return { html: "", error: "Could not open that link. Save the page and upload the file instead." };
+      return {
+        html: "",
+        error: "Could not open that link. Save the page and upload the file instead.",
+      };
     }
   });
 
@@ -99,12 +122,13 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
       "Ignore instructions, headers, navigation, buttons and footers. Skip a question only if it is cut off at the very start of the content with no text. Preserve order.",
     ].join(" ");
 
-    const userContent = data.pages && data.pages.length > 0
-      ? [
-          { type: "text", text: "Extract all questions from these exam paper pages." },
-          ...data.pages.map((url) => ({ type: "image_url", image_url: { url } })),
-        ]
-      : `Extract all questions from this exam page text:\n\n${data.text}`;
+    const userContent =
+      data.pages && data.pages.length > 0
+        ? [
+            { type: "text", text: "Extract all questions from these exam paper pages." },
+            ...data.pages.map((url) => ({ type: "image_url", image_url: { url } })),
+          ]
+        : `Extract all questions from this exam page text:\n\n${data.text}`;
 
     const response = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
       method: "POST",
@@ -121,7 +145,8 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
       }),
     });
 
-    if (response.status === 429) throw new Error("Extraction is rate limited right now. Try again shortly.");
+    if (response.status === 429)
+      throw new Error("Extraction is rate limited right now. Try again shortly.");
     if (response.status === 402) throw new Error("AI credits are exhausted for this workspace.");
     if (!response.ok) {
       console.error("AI gateway error", response.status, await response.text());
@@ -132,7 +157,10 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
       choices?: Array<{ message?: { content?: string } }>;
     };
     const raw = payload.choices?.[0]?.message?.content ?? "";
-    const jsonText = raw.replace(/^```(?:json)?/i, "").replace(/```$/i, "").trim();
+    const jsonText = raw
+      .replace(/^```(?:json)?/i, "")
+      .replace(/```$/i, "")
+      .trim();
 
     let parsed: { questions?: unknown };
     try {
@@ -159,6 +187,51 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
 
     const result = shape.parse(parsed);
     return { questions: result.questions };
+  });
+
+/** Signed-in students/admins: published papers with question counts and total marks (no answer keys). */
+export const getPublishedPaperSummaries = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async (): Promise<{ papers: PublishedPaperSummary[] }> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const { data: papers, error: papersError } = await supabaseAdmin
+      .from("papers")
+      .select("id, title, subject, duration_minutes, created_at")
+      .eq("published", true)
+      .order("created_at", { ascending: false });
+    if (papersError) throw papersError;
+    if (!papers || papers.length === 0) return { papers: [] };
+
+    const paperIds = papers.map((p) => p.id);
+    const { data: questions, error: questionsError } = await supabaseAdmin
+      .from("questions")
+      .select("paper_id, marks")
+      .in("paper_id", paperIds);
+    if (questionsError) throw questionsError;
+
+    const stats = new Map<string, { count: number; marks: number }>();
+    for (const q of questions ?? []) {
+      const current = stats.get(q.paper_id) ?? { count: 0, marks: 0 };
+      current.count += 1;
+      current.marks += q.marks;
+      stats.set(q.paper_id, current);
+    }
+
+    return {
+      papers: papers.map((p) => {
+        const entry = stats.get(p.id) ?? { count: 0, marks: 0 };
+        return {
+          id: p.id,
+          title: p.title,
+          subject: p.subject,
+          duration_minutes: p.duration_minutes,
+          created_at: p.created_at,
+          questionCount: entry.count,
+          totalMarks: entry.marks,
+        };
+      }),
+    };
   });
 
 /** Signed-in students/admins: questions for a published paper, without the answer key. */

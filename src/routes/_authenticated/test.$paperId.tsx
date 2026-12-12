@@ -2,15 +2,27 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
+import { Calculator } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
 import { MathText } from "@/components/MathText";
 import { PageViewer } from "@/components/PageViewer";
+import { ScientificCalculator } from "@/components/ScientificCalculator";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { getExamQuestions, submitAttempt, type ExamQuestion } from "@/lib/exam.functions";
-import { formatDuration, OPTION_LETTERS } from "@/lib/format";
+import { formatDuration, OPTION_LETTERS, splitFigureNotice } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/test/$paperId")({
   head: () => ({
@@ -44,12 +56,15 @@ function TestRunner() {
   const [attempt, setAttempt] = useState<AttemptRow | null>(null);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [marked, setMarked] = useState<Record<string, boolean>>({});
+  const [visited, setVisited] = useState<Record<string, boolean>>({});
   const [current, setCurrent] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [submitting, setSubmitting] = useState(false);
   const submittedRef = useRef(false);
   const latestAnswersRef = useRef<Record<string, number>>({});
   const [viewerOpen, setViewerOpen] = useState(false);
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [submitOpen, setSubmitOpen] = useState(false);
 
   const { data: paper } = useQuery({
     queryKey: ["exam-paper", paperId],
@@ -192,8 +207,25 @@ function TestRunner() {
   }
 
   const question = questions[current];
+  const currentQuestionId = question?.id;
+  useEffect(() => {
+    if (!currentQuestionId) return;
+    setVisited((prev) => (prev[currentQuestionId] ? prev : { ...prev, [currentQuestionId]: true }));
+  }, [currentQuestionId]);
+
+  const { cleanText, figureNotice } = useMemo(
+    () => splitFigureNotice(question?.text ?? ""),
+    [question?.text],
+  );
   const answeredCount = Object.keys(answers).length;
   const markedCount = Object.values(marked).filter(Boolean).length;
+  const unvisitedCount = useMemo(
+    () =>
+      questions.filter((q) => !visited[q.id] && answers[q.id] === undefined && !marked[q.id])
+        .length,
+    [answers, marked, questions, visited],
+  );
+  const unansweredCount = Math.max(0, questions.length - answeredCount);
 
   if (role === "admin") {
     // Admins can preview, but this surface is built for students.
@@ -210,17 +242,29 @@ function TestRunner() {
               {paper?.title ?? "Test"}
             </h1>
           </div>
-          <div className="ml-auto text-right">
-            <p className="label-eyebrow">Time remaining</p>
-            <p
-              className={
-                secondsLeft !== null && secondsLeft < 60
-                  ? "font-mono text-2xl font-semibold tabular-nums text-destructive"
-                  : "font-mono text-2xl font-semibold tabular-nums"
-              }
+          <div className="ml-auto flex items-center gap-3 sm:gap-4">
+            <Button
+              type="button"
+              variant={calcOpen ? "secondary" : "outline"}
+              size="sm"
+              onClick={() => setCalcOpen((open) => !open)}
+              aria-expanded={calcOpen}
             >
-              {secondsLeft === null ? "--:--" : formatDuration(secondsLeft)}
-            </p>
+              <Calculator aria-hidden="true" />
+              Calculator
+            </Button>
+            <div className="text-right">
+              <p className="label-eyebrow">Time remaining</p>
+              <p
+                className={
+                  secondsLeft !== null && secondsLeft < 60
+                    ? "font-mono text-2xl font-semibold tabular-nums text-destructive"
+                    : "font-mono text-2xl font-semibold tabular-nums"
+                }
+              >
+                {secondsLeft === null ? "--:--" : formatDuration(secondsLeft)}
+              </p>
+            </div>
           </div>
         </div>
 
@@ -239,12 +283,19 @@ function TestRunner() {
               </div>
 
               <div className="mt-5 max-w-[60ch] break-words font-serif text-base leading-relaxed sm:text-lg">
-                <MathText text={question?.text ?? ""} />
+                <MathText text={cleanText} />
               </div>
+              {figureNotice ? (
+                <div className="mt-3 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-foreground">
+                  <span className="font-mono uppercase tracking-wider text-accent">Figure:</span>{" "}
+                  {figureNotice}. Open <strong className="font-medium">View original page</strong>{" "}
+                  below to inspect it.
+                </div>
+              ) : null}
               <Button
-                variant="outline"
+                variant={figureNotice ? "secondary" : "outline"}
                 size="sm"
-                className="mt-3"
+                className={figureNotice ? "mt-3 border border-accent/40" : "mt-3"}
                 onClick={() => setViewerOpen(true)}
               >
                 View original page{question?.source_page ? ` (p. ${question.source_page})` : ""}
@@ -359,9 +410,15 @@ function TestRunner() {
                       key={q.id}
                       type="button"
                       onClick={() => setCurrent(index)}
-                      className={`grid aspect-square place-items-center rounded-md font-mono text-xs ${className}`}
+                      className={`relative grid aspect-square place-items-center rounded-md font-mono text-xs ${className}`}
                     >
                       {index + 1}
+                      {isMarked && isAnswered && !isCurrent ? (
+                        <span
+                          className="absolute right-1 top-1 size-1.5 rounded-full bg-accent"
+                          aria-hidden="true"
+                        />
+                      ) : null}
                     </button>
                   );
                 })}
@@ -376,7 +433,7 @@ function TestRunner() {
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="size-3 rounded-sm border border-border" /> Unvisited (
-                  {questions.length - answeredCount})
+                  {unvisitedCount})
                 </div>
               </div>
 
@@ -384,7 +441,7 @@ function TestRunner() {
                 variant="destructive"
                 className="mt-5 w-full"
                 disabled={submitting || !attempt}
-                onClick={() => handleSubmit(false)}
+                onClick={() => setSubmitOpen(true)}
               >
                 {submitting ? "Submitting…" : "Submit exam"}
               </Button>
@@ -392,6 +449,51 @@ function TestRunner() {
           </div>
         )}
       </main>
+      {calcOpen ? <ScientificCalculator onClose={() => setCalcOpen(false)} /> : null}
+
+      <AlertDialog open={submitOpen} onOpenChange={setSubmitOpen}>
+        <AlertDialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Submit exam?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Once submitted, your answers are locked and graded immediately.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="grid grid-cols-3 gap-2 rounded-lg border border-border bg-secondary/40 p-3 text-center">
+            <div>
+              <p className="font-mono text-lg font-semibold tabular-nums">{answeredCount}</p>
+              <p className="font-mono text-[11px] text-muted-foreground">Answered</p>
+            </div>
+            <div>
+              <p className="font-mono text-lg font-semibold tabular-nums">{markedCount}</p>
+              <p className="font-mono text-[11px] text-muted-foreground">Marked</p>
+            </div>
+            <div>
+              <p className="font-mono text-lg font-semibold tabular-nums">{unansweredCount}</p>
+              <p className="font-mono text-[11px] text-muted-foreground">Unanswered</p>
+            </div>
+          </div>
+          {unansweredCount > 0 ? (
+            <p className="text-xs text-muted-foreground">
+              {unansweredCount} unanswered question{unansweredCount === 1 ? "" : "s"} will receive 0
+              marks.
+            </p>
+          ) : null}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Continue test</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={submitting}
+              onClick={() => {
+                setSubmitOpen(false);
+                void handleSubmit(false);
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {submitting ? "Submitting…" : "Yes, submit exam"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

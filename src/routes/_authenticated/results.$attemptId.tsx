@@ -12,7 +12,10 @@ export const Route = createFileRoute("/_authenticated/results/$attemptId")({
       { title: "Result — TruCBT" },
       { name: "description", content: "Your score, accuracy and time taken for this attempt." },
       { property: "og:title", content: "Result — TruCBT" },
-      { property: "og:description", content: "Your score, accuracy and time taken for this attempt." },
+      {
+        property: "og:description",
+        content: "Your score, accuracy and time taken for this attempt.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -39,15 +42,21 @@ function ResultsPage() {
     },
   });
 
-  const paper = attempt?.papers as
-    | { title: string; subject: string | null; duration_minutes: number }
-    | null;
+  const paper = attempt?.papers as {
+    title: string;
+    subject: string | null;
+    duration_minutes: number;
+  } | null;
 
-  const answered = attempt ? Object.keys((attempt.answers as Record<string, number>) ?? {}).length : 0;
+  const answered = attempt
+    ? Object.keys((attempt.answers as Record<string, number>) ?? {}).length
+    : 0;
   const correct = attempt?.correct_count ?? 0;
   const accuracy = answered > 0 ? Math.round((correct / answered) * 100) : 0;
   const scorePct =
-    attempt && attempt.total_marks ? Math.round(((attempt.score ?? 0) / attempt.total_marks) * 100) : 0;
+    attempt && attempt.total_marks
+      ? Math.round(((attempt.score ?? 0) / attempt.total_marks) * 100)
+      : 0;
 
   return (
     <div className="min-h-screen bg-background">
@@ -92,7 +101,10 @@ function ResultsPage() {
               </div>
             </div>
 
-            <div className="mt-6 flex gap-3">
+            <div className="mt-6 flex flex-wrap gap-3">
+              <Button asChild>
+                <Link to="/library">Back to library</Link>
+              </Button>
               <Button asChild variant="outline">
                 <Link to="/dashboard">Back to dashboard</Link>
               </Button>

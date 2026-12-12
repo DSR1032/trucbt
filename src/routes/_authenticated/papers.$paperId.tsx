@@ -10,9 +10,20 @@ import { PageViewer } from "@/components/PageViewer";
 import { QuestionOptionsEditor } from "@/components/QuestionOptionsEditor";
 import { renderPdfPages } from "@/lib/pdf";
 import { useQueryClient } from "@tanstack/react-query";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { splitFigureNotice } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/papers/$paperId")({
   head: () => ({
@@ -48,6 +59,7 @@ function PaperReview() {
   const [rows, setRows] = useState<EditableQuestion[]>([]);
   const [viewerPage, setViewerPage] = useState<number | null | undefined>(undefined);
   const [attaching, setAttaching] = useState<string | null>(null);
+  const [publishWarningOpen, setPublishWarningOpen] = useState(false);
   const queryClient = useQueryClient();
 
   async function attachPdf(file: File) {
@@ -149,16 +161,38 @@ function PaperReview() {
     setRows((prev) => prev.filter((r) => r.id !== id));
   }
 
-  async function togglePublish() {
+  async function commitPublish(nextPublished: boolean) {
     if (!paper) return;
-    const missing = rows.filter((r) => r.correct_index === null).length;
-    if (!paper.published && missing > 0) {
-      toast.error(`${missing} question(s) still have no correct answer marked.`);
+    const { error } = await supabase
+      .from("papers")
+      .update({ published: nextPublished })
+      .eq("id", paper.id);
+    if (error) {
+      toast.error(error.message);
       return;
     }
-    await supabase.from("papers").update({ published: !paper.published }).eq("id", paper.id);
     await refetchPaper();
+    toast.success(nextPublished ? "Paper published to Library." : "Paper unpublished.");
   }
+
+  async function togglePublish() {
+    if (!paper) return;
+    if (!paper.published) {
+      const missing = rows.filter((r) => r.correct_index === null).length;
+      if (missing > 0) {
+        toast.error(`${missing} question(s) still have no correct answer marked.`);
+        return;
+      }
+      if (unverifiedCount > 0) {
+        setPublishWarningOpen(true);
+        return;
+      }
+    }
+    await commitPublish(!paper.published);
+  }
+
+  const verifiedCount = rows.filter((r) => r.verified).length;
+  const unverifiedCount = rows.length - verifiedCount;
 
   if (loading || !role) {
     return (
@@ -191,7 +225,8 @@ function PaperReview() {
           <h1 className="min-w-0 font-serif text-3xl tracking-tight">{paper?.title ?? "Paper"}</h1>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
             <span className="w-full font-mono text-xs text-muted-foreground sm:w-auto">
-              {rows.length} questions · {paper?.duration_minutes} min
+              {rows.length} questions · {verifiedCount}/{rows.length} verified ·{" "}
+              {paper?.duration_minutes} min
             </span>
             <label className="inline-flex h-9 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-input px-3 text-sm hover:bg-muted">
               {attaching ?? "Attach original PDF"}
@@ -255,6 +290,19 @@ function PaperReview() {
                 <Button size="sm" variant="outline" onClick={() => setViewerPage(row.source_page)}>
                   View
                 </Button>
+                {row.source_page && !splitFigureNotice(row.text).figureNotice ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      patch(index, {
+                        text: `${row.text.trimEnd()}\n[Figure: shown on the original paper's page ${row.source_page}]`,
+                      })
+                    }
+                  >
+                    + Flag figure
+                  </Button>
+                ) : null}
               </div>
 
               <QuestionOptionsEditor
@@ -294,6 +342,30 @@ function PaperReview() {
           onClose={() => setViewerPage(undefined)}
         />
       ) : null}
+
+      <AlertDialog open={publishWarningOpen} onOpenChange={setPublishWarningOpen}>
+        <AlertDialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Publish with unverified questions?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {unverifiedCount} of {rows.length} questions are still marked{" "}
+              <strong className="font-medium text-foreground">Needs review</strong>. Students will
+              be able to sit this paper immediately in the Library.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep reviewing</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setPublishWarningOpen(false);
+                void commitPublish(true);
+              }}
+            >
+              Publish anyway
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

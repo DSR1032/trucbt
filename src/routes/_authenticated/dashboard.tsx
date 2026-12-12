@@ -139,6 +139,7 @@ function StudentDashboard({ userId }: { userId: string }) {
       const { data, error } = await supabase
         .from("attempts")
         .select("id, paper_id, score, total_marks, time_taken_seconds, submitted_at, papers(title)")
+        .eq("user_id", userId)
         .not("submitted_at", "is", null)
         .order("submitted_at", { ascending: false });
       if (error) throw error;
