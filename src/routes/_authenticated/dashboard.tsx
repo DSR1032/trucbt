@@ -76,7 +76,10 @@ function AdminDashboard() {
           </div>
         ) : null}
         {(papers ?? []).map((paper) => (
-          <div key={paper.id} className="panel flex flex-wrap items-center justify-between gap-4 p-5">
+          <div
+            key={paper.id}
+            className="panel flex flex-wrap items-center justify-between gap-4 p-5"
+          >
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="font-medium tracking-tight">{paper.title}</h2>
@@ -155,8 +158,11 @@ function StudentDashboard({ userId }: { userId: string }) {
             </div>
           ) : null}
           {(papers ?? []).map((paper) => (
-            <div key={paper.id} className="panel flex items-center justify-between gap-4 p-5">
-              <div>
+            <div
+              key={paper.id}
+              className="panel flex flex-wrap items-center justify-between gap-4 p-5"
+            >
+              <div className="min-w-0">
                 <h2 className="font-medium tracking-tight">{paper.title}</h2>
                 <p className="mt-1 font-mono text-xs text-muted-foreground">
                   {paper.subject ?? "General"} · {paper.duration_minutes} min
@@ -177,16 +183,18 @@ function StudentDashboard({ userId }: { userId: string }) {
         <h2 className="mt-2 font-serif text-2xl tracking-tight">Past results</h2>
         <div className="mt-5 space-y-3">
           {(attempts ?? []).length === 0 ? (
-            <div className="panel p-6 text-sm text-muted-foreground">No completed attempts yet.</div>
+            <div className="panel p-6 text-sm text-muted-foreground">
+              No completed attempts yet.
+            </div>
           ) : null}
           {(attempts ?? []).map((attempt) => (
             <Link
               key={attempt.id}
               to="/results/$attemptId"
               params={{ attemptId: attempt.id }}
-              className="panel flex items-center justify-between gap-4 p-5 transition-colors hover:bg-secondary"
+              className="panel flex flex-wrap items-center justify-between gap-4 p-5 transition-colors hover:bg-secondary"
             >
-              <span className="font-medium tracking-tight">
+              <span className="min-w-0 font-medium tracking-tight">
                 {(attempt.papers as { title: string } | null)?.title ?? "Paper"}
               </span>
               <span className="flex items-center gap-5 font-mono text-sm tabular-nums">

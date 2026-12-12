@@ -6,7 +6,8 @@ type MathTextProps = {
   className?: string;
 };
 
-const MATH_DELIMITER = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\$)[^$\n]+?(?<!\\)\$)/g;
+const MATH_DELIMITER =
+  /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\$)[^$\n]+?(?<!\\)\$)/g;
 
 function typeset(latex: string, displayMode: boolean) {
   try {
@@ -25,7 +26,7 @@ export function MathText({ text, className }: MathTextProps) {
   const parts = text.split(MATH_DELIMITER);
 
   return (
-    <span className={`whitespace-pre-wrap ${className ?? ""}`}>
+    <span className={`break-words whitespace-pre-wrap ${className ?? ""}`}>
       {parts.map((part, index) => {
         if (!part) return null;
 
@@ -44,7 +45,11 @@ export function MathText({ text, className }: MathTextProps) {
         return (
           <span
             key={index}
-            className={displayMode ? "my-3 block overflow-x-auto py-1" : "inline-block max-w-full align-middle"}
+            className={
+              displayMode
+                ? "my-3 block overflow-x-auto py-1"
+                : "inline-block max-w-full align-middle"
+            }
             dangerouslySetInnerHTML={{ __html: html }}
           />
         );

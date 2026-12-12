@@ -7,12 +7,12 @@ import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
 import { MathText } from "@/components/MathText";
 import { PageViewer } from "@/components/PageViewer";
+import { QuestionOptionsEditor } from "@/components/QuestionOptionsEditor";
 import { renderPdfPages } from "@/lib/pdf";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { OPTION_LETTERS } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/papers/$paperId")({
   head: () => ({
@@ -20,7 +20,10 @@ export const Route = createFileRoute("/_authenticated/papers/$paperId")({
       { title: "Review questions — TruCBT" },
       { name: "description", content: "Review and edit the questions extracted from a paper." },
       { property: "og:title", content: "Review questions — TruCBT" },
-      { property: "og:description", content: "Review and edit the questions extracted from a paper." },
+      {
+        property: "og:description",
+        content: "Review and edit the questions extracted from a paper.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -41,7 +44,7 @@ type EditableQuestion = {
 
 function PaperReview() {
   const { paperId } = Route.useParams();
-  const { role, user } = useSession();
+  const { role, user, loading } = useSession();
   const [rows, setRows] = useState<EditableQuestion[]>([]);
   const [viewerPage, setViewerPage] = useState<number | null | undefined>(undefined);
   const [attaching, setAttaching] = useState<string | null>(null);
@@ -71,6 +74,7 @@ function PaperReview() {
 
   const { data: paper, refetch: refetchPaper } = useQuery({
     queryKey: ["paper", paperId],
+    enabled: role === "admin",
     queryFn: async () => {
       const { data, error } = await supabase
         .from("papers")
@@ -84,6 +88,7 @@ function PaperReview() {
 
   const { data: questions } = useQuery({
     queryKey: ["paper-questions", paperId],
+    enabled: role === "admin",
     queryFn: async () => {
       const { data, error } = await supabase
         .from("questions")
@@ -155,11 +160,22 @@ function PaperReview() {
     await refetchPaper();
   }
 
-  if (role && role !== "admin") {
+  if (loading || !role) {
     return (
       <div className="min-h-screen bg-background">
         <AppHeader role={role} email={user?.email} />
-        <main className="mx-auto max-w-5xl px-5 py-10 text-sm text-destructive">
+        <main className="mx-auto max-w-4xl px-4 py-8 text-sm text-muted-foreground sm:px-5 sm:py-10">
+          Loading paper review…
+        </main>
+      </div>
+    );
+  }
+
+  if (role !== "admin") {
+    return (
+      <div className="min-h-screen bg-background">
+        <AppHeader role={role} email={user?.email} />
+        <main className="mx-auto max-w-5xl px-4 py-8 text-sm text-destructive sm:px-5 sm:py-10">
           Only admin accounts can review papers.
         </main>
       </div>
@@ -169,15 +185,15 @@ function PaperReview() {
   return (
     <div className="min-h-screen bg-background">
       <AppHeader role={role} email={user?.email} />
-      <main className="mx-auto max-w-4xl px-5 py-10">
+      <main className="mx-auto max-w-4xl px-4 py-8 sm:px-5 sm:py-10">
         <p className="label-eyebrow">Admin mode · Extraction review</p>
         <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
-          <h1 className="font-serif text-3xl tracking-tight">{paper?.title ?? "Paper"}</h1>
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-xs text-muted-foreground">
+          <h1 className="min-w-0 font-serif text-3xl tracking-tight">{paper?.title ?? "Paper"}</h1>
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+            <span className="w-full font-mono text-xs text-muted-foreground sm:w-auto">
               {rows.length} questions · {paper?.duration_minutes} min
             </span>
-            <label className="inline-flex h-9 cursor-pointer items-center rounded-md border border-input px-3 text-sm hover:bg-muted">
+            <label className="inline-flex h-9 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-input px-3 text-sm hover:bg-muted">
               {attaching ?? "Attach original PDF"}
               <input
                 type="file"
@@ -202,8 +218,8 @@ function PaperReview() {
 
         <div className="mt-7 space-y-4">
           {rows.map((row, index) => (
-            <div key={row.id} className="panel p-5">
-              <div className="flex items-center justify-between">
+            <div key={row.id} className="panel min-w-0 p-4 sm:p-5">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-xs text-muted-foreground">Q{index + 1}</span>
                 <span
                   className={
@@ -225,59 +241,30 @@ function PaperReview() {
               <div className="mt-3 border-t border-border pt-3 font-serif leading-relaxed">
                 <MathText text={row.text} />
               </div>
-              <div className="mt-3 flex items-center gap-2">
+              <div className="mt-3 flex flex-wrap items-center gap-2">
                 <span className="text-xs text-muted-foreground">Original page</span>
                 <Input
                   type="number"
                   min={1}
                   className="h-8 w-20"
                   value={row.source_page ?? ""}
-                  onChange={(e) => patch(index, { source_page: e.target.value ? Number(e.target.value) : null })}
+                  onChange={(e) =>
+                    patch(index, { source_page: e.target.value ? Number(e.target.value) : null })
+                  }
                 />
-                <Button size="sm" variant="ghost" onClick={() => setViewerPage(row.source_page)}>
+                <Button size="sm" variant="outline" onClick={() => setViewerPage(row.source_page)}>
                   View
                 </Button>
               </div>
 
-              <div className="mt-3 space-y-2">
-                {row.options.map((option, optionIndex) => (
-                  <div key={optionIndex} className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => patch(index, { correct_index: optionIndex })}
-                      className={
-                        row.correct_index === optionIndex
-                          ? "grid size-7 shrink-0 place-items-center rounded-full bg-accent font-mono text-xs text-accent-foreground"
-                          : "grid size-7 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-muted-foreground"
-                      }
-                    >
-                      {OPTION_LETTERS[optionIndex]}
-                    </button>
-                    <Input
-                      value={option}
-                      onChange={(e) =>
-                        patch(index, {
-                          options: row.options.map((o, i) =>
-                            i === optionIndex ? e.target.value : o,
-                          ),
-                        })
-                      }
-                    />
-                    <span className="min-w-0 text-sm">
-                      <MathText text={option} />
-                    </span>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  className="font-mono text-[11px] text-accent hover:underline"
-                  onClick={() => patch(index, { options: [...row.options, ""] })}
-                >
-                  + add option
-                </button>
-              </div>
+              <QuestionOptionsEditor
+                options={row.options}
+                correctIndex={row.correct_index}
+                onChangeOptions={(next) => patch(index, { options: next })}
+                onChangeCorrectIndex={(optionIndex) => patch(index, { correct_index: optionIndex })}
+              />
 
-              <div className="mt-4 flex items-center gap-2">
+              <div className="mt-4 flex flex-wrap items-center gap-2">
                 <Button size="sm" onClick={() => saveQuestion(row)}>
                   Save &amp; verify
                 </Button>
@@ -300,7 +287,12 @@ function PaperReview() {
         </div>
       </main>
       {viewerPage !== undefined ? (
-        <PageViewer key={String(viewerPage)} paperId={paperId} initialPage={viewerPage} onClose={() => setViewerPage(undefined)} />
+        <PageViewer
+          key={String(viewerPage)}
+          paperId={paperId}
+          initialPage={viewerPage}
+          onClose={() => setViewerPage(undefined)}
+        />
       ) : null}
     </div>
   );

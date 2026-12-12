@@ -21,7 +21,11 @@ export const Route = createFileRoute("/_authenticated/library")({
 
 function Library() {
   const { role, user } = useSession();
-  const { data: papers, isLoading, error } = useQuery({
+  const {
+    data: papers,
+    isLoading,
+    error,
+  } = useQuery({
     queryKey: ["published-papers"],
     queryFn: async () => {
       const { data, error: queryError } = await supabase
@@ -46,15 +50,20 @@ function Library() {
           {isLoading ? (
             <p className="panel p-6 text-sm text-muted-foreground">Loading available papers…</p>
           ) : error ? (
-            <p className="panel p-6 text-sm text-destructive">Could not load papers. Please try again.</p>
+            <p className="panel p-6 text-sm text-destructive">
+              Could not load papers. Please try again.
+            </p>
           ) : (papers ?? []).length === 0 ? (
             <p className="panel p-6 text-sm text-muted-foreground">
               No published papers are available yet.
             </p>
           ) : (
             papers?.map((paper) => (
-              <div key={paper.id} className="panel flex flex-wrap items-center justify-between gap-4 p-5">
-                <div>
+              <div
+                key={paper.id}
+                className="panel flex flex-wrap items-center justify-between gap-4 p-5"
+              >
+                <div className="min-w-0">
                   <h2 className="font-medium tracking-tight">{paper.title}</h2>
                   <p className="mt-1 font-mono text-xs text-muted-foreground">
                     {paper.subject ?? "General"} · {paper.duration_minutes} min

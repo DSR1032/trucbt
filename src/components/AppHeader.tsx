@@ -13,7 +13,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { AppRole } from "@/hooks/useSession";
 
-export function AppHeader({ role, email }: { role: AppRole | null; email?: string | null | undefined }) {
+export function AppHeader({
+  role,
+  email,
+}: {
+  role: AppRole | null;
+  email?: string | null | undefined;
+}) {
   const pathname = useLocation({ select: (location) => location.pathname });
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -27,28 +33,37 @@ export function AppHeader({ role, email }: { role: AppRole | null; email?: strin
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur">
-      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-5">
-        <Link to="/dashboard" className="flex items-center gap-3">
-          <span className="grid size-8 place-items-center rounded-md bg-primary font-mono text-xs font-semibold text-primary-foreground">
+      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:px-5">
+        <Link to="/dashboard" className="flex min-w-0 shrink-0 items-center gap-2 sm:gap-3">
+          <span className="grid size-7 shrink-0 place-items-center rounded-md bg-primary font-mono text-xs font-semibold text-primary-foreground sm:size-8">
             TC
           </span>
-          <span className="leading-none">
-            <span className="block text-sm font-semibold tracking-tight">TruCBT</span>
-            <span className="label-eyebrow">Examination portal</span>
+          <span className="min-w-0 leading-none">
+            <span className="block whitespace-nowrap text-sm font-semibold tracking-tight">
+              TruCBT
+            </span>
+            <span className="label-eyebrow hidden whitespace-nowrap sm:block">
+              Examination portal
+            </span>
           </span>
         </Link>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           <nav aria-label="Main navigation" className="flex items-center gap-1">
-            <Button variant={pathname === "/library" ? "secondary" : "ghost"} size="sm" asChild>
+            <Button
+              variant={pathname === "/library" ? "secondary" : "ghost"}
+              size="sm"
+              className="px-2 sm:px-3"
+              asChild
+            >
               <Link to="/library">
-                <LibraryBig aria-hidden="true" />
+                <LibraryBig aria-hidden="true" className="hidden sm:block" />
                 Library
               </Link>
             </Button>
             {pathname !== "/dashboard" ? (
-              <Button variant="ghost" size="sm" asChild>
+              <Button variant="ghost" size="sm" className="px-2 sm:px-3" asChild>
                 <Link to="/dashboard">
-                  <LayoutDashboard aria-hidden="true" />
+                  <LayoutDashboard aria-hidden="true" className="hidden sm:block" />
                   Dashboard
                 </Link>
               </Button>
@@ -56,7 +71,12 @@ export function AppHeader({ role, email }: { role: AppRole | null; email?: strin
           </nav>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" aria-label="Open account menu">
+              <Button
+                variant="outline"
+                size="sm"
+                className="px-2 sm:px-3"
+                aria-label="Open account menu"
+              >
                 <span className="font-mono text-[11px] uppercase tracking-wider">
                   {role ?? "Account"}
                 </span>

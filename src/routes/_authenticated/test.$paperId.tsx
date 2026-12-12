@@ -16,7 +16,10 @@ export const Route = createFileRoute("/_authenticated/test/$paperId")({
   head: () => ({
     meta: [
       { title: "Test in progress — TruCBT" },
-      { name: "description", content: "Timed computer-based test with a question palette and autosave." },
+      {
+        name: "description",
+        content: "Timed computer-based test with a question palette and autosave.",
+      },
       { property: "og:title", content: "Test in progress — TruCBT" },
       {
         property: "og:description",
@@ -45,6 +48,7 @@ function TestRunner() {
   const [now, setNow] = useState(() => Date.now());
   const [submitting, setSubmitting] = useState(false);
   const submittedRef = useRef(false);
+  const latestAnswersRef = useRef<Record<string, number>>({});
   const [viewerOpen, setViewerOpen] = useState(false);
 
   const { data: paper } = useQuery({
@@ -91,7 +95,15 @@ function TestRunner() {
           answers: (existing.answers as Record<string, number>) ?? {},
         };
         setAttempt(row);
-        setAnswers(row.answers);
+        if (Object.keys(latestAnswersRef.current).length === 0) {
+          latestAnswersRef.current = row.answers;
+          setAnswers(row.answers);
+        } else {
+          void supabase
+            .from("attempts")
+            .update({ answers: latestAnswersRef.current })
+            .eq("id", row.id);
+        }
         return;
       }
 
@@ -105,7 +117,11 @@ function TestRunner() {
         return;
       }
       if (!active) return;
-      setAttempt({ id: created.id, started_at: created.started_at, answers: {} });
+      const initialAnswers = latestAnswersRef.current;
+      setAttempt({ id: created.id, started_at: created.started_at, answers: initialAnswers });
+      if (Object.keys(initialAnswers).length > 0) {
+        void supabase.from("attempts").update({ answers: initialAnswers }).eq("id", created.id);
+      }
     })();
     return () => {
       active = false;
@@ -147,10 +163,32 @@ function TestRunner() {
     if (secondsLeft === 0 && attempt && !submittedRef.current) void handleSubmit(true);
   }, [secondsLeft, attempt, handleSubmit]);
 
-  async function chooseOption(questionId: string, optionIndex: number) {
-    const next = { ...answers, [questionId]: optionIndex };
+  async function persistAnswers(next: Record<string, number>) {
+    latestAnswersRef.current = next;
     setAnswers(next);
-    if (attempt) await supabase.from("attempts").update({ answers: next }).eq("id", attempt.id);
+    if (!attempt) return;
+    const { error } = await supabase
+      .from("attempts")
+      .update({ answers: next })
+      .eq("id", attempt.id);
+    if (error) {
+      toast.error("Could not save your response. Please try again.");
+    }
+  }
+
+  async function clearOption(questionId: string) {
+    if (answers[questionId] === undefined) return;
+    const next = { ...answers };
+    delete next[questionId];
+    await persistAnswers(next);
+  }
+
+  async function chooseOption(questionId: string, optionIndex: number) {
+    if (answers[questionId] === optionIndex) {
+      await clearOption(questionId);
+      return;
+    }
+    await persistAnswers({ ...answers, [questionId]: optionIndex });
   }
 
   const question = questions[current];
@@ -164,13 +202,15 @@ function TestRunner() {
   return (
     <div className="min-h-screen bg-background">
       <AppHeader role={role} email={user?.email} />
-      <main className="mx-auto max-w-6xl px-5 py-8">
+      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-5 sm:py-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <p className="label-eyebrow">Student mode · Test runner</p>
-            <h1 className="mt-1 font-serif text-2xl tracking-tight">{paper?.title ?? "Test"}</h1>
+            <h1 className="mt-1 break-words font-serif text-2xl tracking-tight">
+              {paper?.title ?? "Test"}
+            </h1>
           </div>
-          <div className="text-right">
+          <div className="ml-auto text-right">
             <p className="label-eyebrow">Time remaining</p>
             <p
               className={
@@ -188,20 +228,25 @@ function TestRunner() {
           <div className="panel mt-6 p-8 text-sm text-muted-foreground">Loading questions…</div>
         ) : (
           <div className="mt-6 grid gap-5 lg:grid-cols-[1fr_280px]">
-            <div className="panel p-6">
-              <div className="flex items-center justify-between">
+            <div className="panel min-w-0 p-4 sm:p-6">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-xs text-muted-foreground">
                   Question {current + 1} / {questions.length}
                 </span>
-                <span className="rounded-full bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent">
+                <span className="shrink-0 rounded-full bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent">
                   {question?.marks ?? 1} mark{(question?.marks ?? 1) > 1 ? "s" : ""}
                 </span>
               </div>
 
-              <div className="mt-5 max-w-[60ch] font-serif text-lg leading-relaxed">
+              <div className="mt-5 max-w-[60ch] break-words font-serif text-base leading-relaxed sm:text-lg">
                 <MathText text={question?.text ?? ""} />
               </div>
-              <Button variant="outline" size="sm" className="mt-3" onClick={() => setViewerOpen(true)}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-3"
+                onClick={() => setViewerOpen(true)}
+              >
                 View original page{question?.source_page ? ` (p. ${question.source_page})` : ""}
               </Button>
               {viewerOpen ? (
@@ -220,11 +265,12 @@ function TestRunner() {
                     <button
                       key={index}
                       type="button"
+                      aria-pressed={Boolean(selected)}
                       onClick={() => question && chooseOption(question.id, index)}
                       className={
                         selected
-                          ? "flex w-full items-center gap-3 rounded-lg border border-accent bg-accent-soft px-4 py-3 text-left"
-                          : "flex w-full items-center gap-3 rounded-lg border border-border bg-background px-4 py-3 text-left transition-colors hover:bg-secondary"
+                          ? "flex w-full min-w-0 items-center gap-3 rounded-lg border border-accent bg-accent-soft px-3.5 py-3 text-left sm:px-4"
+                          : "flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-background px-3.5 py-3 text-left transition-colors hover:bg-secondary sm:px-4"
                       }
                     >
                       <span
@@ -236,7 +282,7 @@ function TestRunner() {
                       >
                         {OPTION_LETTERS[index]}
                       </span>
-                      <span className="min-w-0 text-sm">
+                      <span className="min-w-0 flex-1 break-words text-sm">
                         <MathText text={option} />
                       </span>
                     </button>
@@ -249,17 +295,29 @@ function TestRunner() {
                 ) : null}
               </div>
 
-              <div className="mt-6 flex items-center justify-between border-t border-border pt-5">
-                <Button
-                  variant="ghost"
-                  disabled={current === 0}
-                  onClick={() => setCurrent((c) => Math.max(0, c - 1))}
-                >
-                  Previous
-                </Button>
-                <div className="flex items-center gap-2">
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={current === 0}
+                    onClick={() => setCurrent((c) => Math.max(0, c - 1))}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={!question || answers[question.id] === undefined}
+                    onClick={() => question && void clearOption(question.id)}
+                  >
+                    Clear response
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     variant="outline"
+                    size="sm"
                     onClick={() =>
                       question && setMarked((m) => ({ ...m, [question.id]: !m[question.id] }))
                     }
@@ -267,6 +325,7 @@ function TestRunner() {
                     {question && marked[question.id] ? "Unmark" : "Mark for review"}
                   </Button>
                   <Button
+                    size="sm"
                     disabled={current >= questions.length - 1}
                     onClick={() => setCurrent((c) => Math.min(questions.length - 1, c + 1))}
                   >
@@ -276,7 +335,7 @@ function TestRunner() {
               </div>
             </div>
 
-            <aside className="panel h-fit p-4 lg:sticky lg:top-20">
+            <aside className="panel h-fit min-w-0 p-4 lg:sticky lg:top-20">
               <div className="flex items-center justify-between">
                 <span className="label-eyebrow">Palette</span>
                 <span className="font-mono text-xs tabular-nums">

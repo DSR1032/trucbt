@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { lovable } from "@/integrations/lovable/index";
@@ -11,9 +11,9 @@ export const Route = createFileRoute("/auth")({
   head: () => ({
     meta: [
       { title: "Sign in — TruCBT" },
-      { name: "description", content: "Sign in or create a TruCBT admin or student account." },
+      { name: "description", content: "Sign in or create a TruCBT student account." },
       { property: "og:title", content: "Sign in — TruCBT" },
-      { property: "og:description", content: "Sign in or create a TruCBT admin or student account." },
+      { property: "og:description", content: "Sign in or create a TruCBT student account." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -27,7 +27,6 @@ function AuthPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
-  const [role, setRole] = useState<"student" | "admin">("student");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -46,7 +45,7 @@ function AuthPage() {
           password,
           options: {
             emailRedirectTo: window.location.origin,
-            data: { full_name: fullName, role },
+            data: { full_name: fullName.trim() },
           },
         });
         if (error) throw error;
@@ -83,20 +82,34 @@ function AuthPage() {
   return (
     <div className="grid min-h-screen bg-background lg:grid-cols-[1.1fr_1fr]">
       <div className="hidden flex-col justify-between border-r border-border p-12 lg:flex">
-        <p className="label-eyebrow">TruCBT examination portal</p>
+        <Link to="/" className="label-eyebrow w-fit hover:text-foreground">
+          TruCBT examination portal
+        </Link>
         <div>
           <h1 className="max-w-[18ch] font-serif text-5xl leading-[1.05] tracking-tight">
             The quiet room, ready for you.
           </h1>
           <p className="mt-5 max-w-[46ch] text-muted-foreground">
-            Admins upload and review papers. Students sit them under a countdown. Every answer is saved
-            as you go.
+            Admins upload and review papers. Students sit them under a countdown. Every answer is
+            saved as you go.
           </p>
         </div>
-        <p className="font-mono text-xs text-muted-foreground">Encrypted session · Role-based access</p>
+        <p className="font-mono text-xs text-muted-foreground">
+          Encrypted session · Role-based access
+        </p>
       </div>
 
-      <div className="flex items-center justify-center p-6">
+      <div className="flex flex-col items-center justify-center p-6">
+        <Link to="/" className="mb-6 flex items-center gap-3 lg:hidden">
+          <span className="grid size-8 place-items-center rounded-md bg-primary font-mono text-xs font-semibold text-primary-foreground">
+            TC
+          </span>
+          <span className="leading-none">
+            <span className="block text-sm font-semibold tracking-tight">TruCBT</span>
+            <span className="label-eyebrow">Examination portal</span>
+          </span>
+        </Link>
+
         <form onSubmit={handleSubmit} className="panel w-full max-w-sm p-7">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold">
@@ -116,7 +129,12 @@ function AuthPage() {
               <Label htmlFor="fullName" className="text-xs text-muted-foreground">
                 Full name
               </Label>
-              <Input id="fullName" value={fullName} onChange={(e) => setFullName(e.target.value)} />
+              <Input
+                id="fullName"
+                required
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+              />
             </div>
           ) : null}
 
@@ -148,25 +166,9 @@ function AuthPage() {
           </div>
 
           {mode === "signup" ? (
-            <div className="mt-4">
-              <span className="text-xs text-muted-foreground">I am a</span>
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                {(["student", "admin"] as const).map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    onClick={() => setRole(option)}
-                    className={
-                      role === option
-                        ? "rounded-md bg-accent px-3 py-2 text-sm font-medium capitalize text-accent-foreground"
-                        : "rounded-md border border-border px-3 py-2 text-sm capitalize text-muted-foreground"
-                    }
-                  >
-                    {option}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <p className="mt-4 font-mono text-[11px] text-muted-foreground">
+              New accounts start with student access.
+            </p>
           ) : null}
 
           <Button type="submit" className="mt-6 w-full" disabled={busy}>
