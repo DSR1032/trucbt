@@ -1,9 +1,33 @@
+import { useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
+import { Pencil, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
+import { SearchInput } from "@/components/SearchInput";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { formatDuration } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/dashboard")({
@@ -20,13 +44,38 @@ export const Route = createFileRoute("/_authenticated/dashboard")({
   component: Dashboard,
 });
 
+type AdminPaper = {
+  id: string;
+  title: string;
+  subject: string | null;
+  duration_minutes: number;
+  published: boolean;
+  created_at: string;
+};
+
+type QuestionStats = {
+  total: number;
+  verified: number;
+  missingAnswer: number;
+};
+
+function formatCreatedDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(date);
+}
+
 function Dashboard() {
   const { role, user, loading } = useSession();
 
   return (
     <div className="min-h-screen bg-background">
       <AppHeader role={role} email={user?.email} />
-      <main className="mx-auto max-w-6xl px-5 py-10">
+      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-5 sm:py-10">
         {loading || !role ? (
           <p className="text-sm text-muted-foreground">Loading your dashboard…</p>
         ) : role === "admin" ? (
@@ -40,7 +89,22 @@ function Dashboard() {
 }
 
 function AdminDashboard() {
-  const { data: papers, refetch } = useQuery({
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "published" | "draft">("all");
+  const [editingPaper, setEditingPaper] = useState<AdminPaper | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editSubject, setEditSubject] = useState("");
+  const [editDuration, setEditDuration] = useState(180);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [deletingPaper, setDeletingPaper] = useState<AdminPaper | null>(null);
+  const [busyDelete, setBusyDelete] = useState(false);
+  const [publishCandidate, setPublishCandidate] = useState<{
+    paper: AdminPaper;
+    unverified: number;
+    total: number;
+  } | null>(null);
+
+  const { data: papers = [], refetch } = useQuery({
     queryKey: ["admin-papers"],
     queryFn: async () => {
       const { data, error } = await supabase
@@ -48,13 +112,132 @@ function AdminDashboard() {
         .select("id, title, subject, duration_minutes, published, created_at")
         .order("created_at", { ascending: false });
       if (error) throw error;
-      return data;
+      return (data ?? []) as AdminPaper[];
     },
   });
 
-  async function togglePublish(id: string, published: boolean) {
-    await supabase.from("papers").update({ published: !published }).eq("id", id);
+  const { data: questionRows = [], refetch: refetchStats } = useQuery({
+    queryKey: ["admin-paper-question-stats"],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("questions")
+        .select("paper_id, verified, correct_index");
+      if (error) throw error;
+      return data ?? [];
+    },
+  });
+
+  const statsByPaper = useMemo(() => {
+    const map = new Map<string, QuestionStats>();
+    for (const row of questionRows) {
+      const entry = map.get(row.paper_id) ?? { total: 0, verified: 0, missingAnswer: 0 };
+      entry.total += 1;
+      if (row.verified) entry.verified += 1;
+      if (row.correct_index === null) entry.missingAnswer += 1;
+      map.set(row.paper_id, entry);
+    }
+    return map;
+  }, [questionRows]);
+
+  const publishedCount = useMemo(() => papers.filter((p) => p.published).length, [papers]);
+  const draftCount = papers.length - publishedCount;
+
+  const filteredPapers = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return papers.filter((paper) => {
+      if (statusFilter === "published" && !paper.published) return false;
+      if (statusFilter === "draft" && paper.published) return false;
+      if (!query) return true;
+      return (
+        paper.title.toLowerCase().includes(query) ||
+        (paper.subject ?? "").toLowerCase().includes(query)
+      );
+    });
+  }, [papers, search, statusFilter]);
+
+  async function commitPublish(id: string, nextPublished: boolean) {
+    const { error } = await supabase
+      .from("papers")
+      .update({ published: nextPublished })
+      .eq("id", id);
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
     await refetch();
+    toast.success(nextPublished ? "Paper published to Library." : "Paper unpublished.");
+  }
+
+  function handleTogglePublish(paper: AdminPaper) {
+    if (paper.published) {
+      void commitPublish(paper.id, false);
+      return;
+    }
+    const stats = statsByPaper.get(paper.id) ?? { total: 0, verified: 0, missingAnswer: 0 };
+    if (stats.missingAnswer > 0) {
+      toast.error(
+        `${stats.missingAnswer} question(s) have no correct answer marked — review questions first.`,
+      );
+      return;
+    }
+    const unverified = stats.total - stats.verified;
+    if (unverified > 0) {
+      setPublishCandidate({ paper, unverified, total: stats.total });
+      return;
+    }
+    void commitPublish(paper.id, true);
+  }
+
+  function openEdit(paper: AdminPaper) {
+    setEditingPaper(paper);
+    setEditTitle(paper.title);
+    setEditSubject(paper.subject ?? "");
+    setEditDuration(paper.duration_minutes);
+  }
+
+  async function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingPaper) return;
+    const trimmedTitle = editTitle.trim();
+    if (!trimmedTitle) {
+      toast.error("Paper title is required.");
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      const { error } = await supabase
+        .from("papers")
+        .update({
+          title: trimmedTitle,
+          subject: editSubject.trim() || null,
+          duration_minutes: Math.max(1, editDuration),
+        })
+        .eq("id", editingPaper.id);
+      if (error) throw error;
+      setEditingPaper(null);
+      await refetch();
+      toast.success("Paper details updated.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update paper.");
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleDeletePaper() {
+    if (!deletingPaper) return;
+    setBusyDelete(true);
+    try {
+      const { error } = await supabase.from("papers").delete().eq("id", deletingPaper.id);
+      if (error) throw error;
+      setDeletingPaper(null);
+      await Promise.all([refetch(), refetchStats()]);
+      toast.success("Paper deleted.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete paper.");
+    } finally {
+      setBusyDelete(false);
+    }
   }
 
   return (
@@ -69,51 +252,237 @@ function AdminDashboard() {
         </Button>
       </div>
 
-      <div className="mt-7 space-y-3">
-        {(papers ?? []).length === 0 ? (
+      {papers.length > 0 ? (
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+          <SearchInput
+            value={search}
+            onChange={setSearch}
+            placeholder="Search papers…"
+            ariaLabel="Search papers"
+          />
+
+          <div
+            role="group"
+            aria-label="Filter papers by status"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {(
+              [
+                { key: "all", label: `All (${papers.length})` },
+                { key: "published", label: `Published (${publishedCount})` },
+                { key: "draft", label: `Draft (${draftCount})` },
+              ] as const
+            ).map((tab) => (
+              <Button
+                key={tab.key}
+                type="button"
+                size="sm"
+                variant={statusFilter === tab.key ? "secondary" : "ghost"}
+                onClick={() => setStatusFilter(tab.key)}
+              >
+                {tab.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="mt-5 space-y-3">
+        {papers.length === 0 ? (
           <div className="panel p-8 text-sm text-muted-foreground">
             No papers yet. Upload a PDF to extract its questions.
           </div>
-        ) : null}
-        {(papers ?? []).map((paper) => (
-          <div
-            key={paper.id}
-            className="panel flex flex-wrap items-center justify-between gap-4 p-5"
-          >
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="font-medium tracking-tight">{paper.title}</h2>
-                <span
-                  className={
-                    paper.published
-                      ? "rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-medium text-accent"
-                      : "rounded-full bg-warning-soft px-2.5 py-0.5 text-[11px] font-medium text-warning"
-                  }
-                >
-                  {paper.published ? "Published" : "Draft"}
-                </span>
-              </div>
-              <p className="mt-1 font-mono text-xs text-muted-foreground">
-                {paper.subject ?? "General"} · {paper.duration_minutes} min
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" asChild>
-                <Link to="/papers/$paperId" params={{ paperId: paper.id }}>
-                  Review questions
-                </Link>
-              </Button>
-              <Button
-                variant={paper.published ? "secondary" : "default"}
-                size="sm"
-                onClick={() => togglePublish(paper.id, paper.published)}
-              >
-                {paper.published ? "Unpublish" : "Publish"}
-              </Button>
-            </div>
+        ) : filteredPapers.length === 0 ? (
+          <div className="panel p-8 text-sm text-muted-foreground">
+            No papers match your filter.
           </div>
-        ))}
+        ) : null}
+        {filteredPapers.map((paper) => {
+          const stats = statsByPaper.get(paper.id) ?? { total: 0, verified: 0, missingAnswer: 0 };
+          const created = formatCreatedDate(paper.created_at);
+          return (
+            <div
+              key={paper.id}
+              className="panel flex flex-wrap items-center justify-between gap-4 p-5"
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-medium tracking-tight">{paper.title}</h2>
+                  <span
+                    className={
+                      paper.published
+                        ? "rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-medium text-accent"
+                        : "rounded-full bg-warning-soft px-2.5 py-0.5 text-[11px] font-medium text-warning"
+                    }
+                  >
+                    {paper.published ? "Published" : "Draft"}
+                  </span>
+                </div>
+                <p className="mt-1 font-mono text-xs text-muted-foreground">
+                  {paper.subject ?? "General"} · {stats.total} questions ({stats.verified} verified)
+                  · {paper.duration_minutes} min{created ? ` · Added ${created}` : ""}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/papers/$paperId" params={{ paperId: paper.id }}>
+                    Review questions
+                  </Link>
+                </Button>
+                <Button
+                  variant={paper.published ? "secondary" : "default"}
+                  size="sm"
+                  onClick={() => handleTogglePublish(paper)}
+                >
+                  {paper.published ? "Unpublish" : "Publish"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-8"
+                  onClick={() => openEdit(paper)}
+                  aria-label={`Edit ${paper.title}`}
+                >
+                  <Pencil className="size-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 text-muted-foreground hover:text-destructive"
+                  onClick={() => setDeletingPaper(paper)}
+                  aria-label={`Delete ${paper.title}`}
+                >
+                  <Trash2 className="size-3.5" />
+                </Button>
+              </div>
+            </div>
+          );
+        })}
       </div>
+
+      <Dialog
+        open={editingPaper !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingPaper(null);
+        }}
+      >
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-lg">
+          <DialogHeader>
+            <DialogTitle>Edit paper details</DialogTitle>
+            <DialogDescription>
+              Update the title, subject, or time limit for this question paper.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveEdit} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-paper-title" className="text-xs text-muted-foreground">
+                Paper title
+              </Label>
+              <Input
+                id="edit-paper-title"
+                required
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-paper-subject" className="text-xs text-muted-foreground">
+                Subject
+              </Label>
+              <Input
+                id="edit-paper-subject"
+                value={editSubject}
+                onChange={(e) => setEditSubject(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-paper-duration" className="text-xs text-muted-foreground">
+                Time limit (minutes)
+              </Label>
+              <Input
+                id="edit-paper-duration"
+                type="number"
+                min={1}
+                required
+                value={editDuration}
+                onChange={(e) => setEditDuration(Number(e.target.value) || 1)}
+              />
+            </div>
+            <DialogFooter className="gap-2 sm:gap-0">
+              <Button type="button" variant="outline" onClick={() => setEditingPaper(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingEdit}>
+                {savingEdit ? "Saving…" : "Save changes"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog
+        open={deletingPaper !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeletingPaper(null);
+        }}
+      >
+        <AlertDialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete paper?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will permanently delete{" "}
+              <strong className="font-medium text-foreground">{deletingPaper?.title}</strong> along
+              with all its questions, attached original pages, and student attempt records.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busyDelete}
+              onClick={() => void handleDeletePaper()}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {busyDelete ? "Deleting…" : "Delete paper"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={publishCandidate !== null}
+        onOpenChange={(open) => {
+          if (!open) setPublishCandidate(null);
+        }}
+      >
+        <AlertDialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Publish with unverified questions?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {publishCandidate?.unverified} of {publishCandidate?.total} questions in{" "}
+              <strong className="font-medium text-foreground">
+                {publishCandidate?.paper.title}
+              </strong>{" "}
+              are still marked <strong className="font-medium text-foreground">Needs review</strong>
+              . Students will see it in the Library immediately.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (!publishCandidate) return;
+                const id = publishCandidate.paper.id;
+                setPublishCandidate(null);
+                void commitPublish(id, true);
+              }}
+            >
+              Publish anyway
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

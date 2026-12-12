@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
+import { Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
@@ -44,6 +45,7 @@ function UploadPage() {
   const fetchHtml = useServerFn(fetchPageHtml);
 
   const [file, setFile] = useState<File | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [title, setTitle] = useState("");
   const [subject, setSubject] = useState("");
   const [duration, setDuration] = useState(30);
@@ -111,6 +113,22 @@ function UploadPage() {
     await runChunks(chunks, (i) => `Reading part ${i + 1} of ${chunks.length}`);
     setSourceName(name);
     if (!title) setTitle(name);
+  }
+
+  function selectPaperFile(candidate: File | null) {
+    if (!candidate) {
+      setFile(null);
+      return;
+    }
+    const valid =
+      /\.(pdf|html?)$/i.test(candidate.name) ||
+      candidate.type === "application/pdf" ||
+      candidate.type === "text/html";
+    if (!valid) {
+      toast.error("Please choose a PDF or saved HTML file.");
+      return;
+    }
+    setFile(candidate);
   }
 
   async function handleExtract() {
@@ -250,13 +268,61 @@ function UploadPage() {
                 <Label htmlFor="pdf" className="text-xs text-muted-foreground">
                   Question paper file (PDF or saved web page)
                 </Label>
-                <Input
-                  id="pdf"
-                  type="file"
-                  accept="application/pdf,.pdf,.html,.htm,text/html"
-                  className="mt-2 min-w-0 max-w-full overflow-hidden"
-                  onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-                />
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragging(true);
+                  }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragging(false);
+                    const dropped = e.dataTransfer.files[0] ?? null;
+                    selectPaperFile(dropped);
+                  }}
+                  className={
+                    dragging
+                      ? "mt-2 flex flex-col items-center justify-center rounded-lg border border-dashed border-accent bg-accent-soft/60 px-4 py-5 text-center transition-colors"
+                      : "mt-2 flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-secondary/30 px-4 py-5 text-center transition-colors hover:border-accent/50"
+                  }
+                >
+                  <Upload className="size-5 text-muted-foreground" aria-hidden="true" />
+                  {file ? (
+                    <div className="mt-2 flex max-w-full items-center gap-2">
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {file.name}
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                        ({Math.max(1, Math.round(file.size / 1024))} KB)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => selectPaperFile(null)}
+                        aria-label="Remove selected file"
+                        className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-sm text-muted-foreground">
+                      Drag and drop a PDF or HTML file here, or{" "}
+                      <label
+                        htmlFor="pdf"
+                        className="cursor-pointer font-medium text-accent hover:underline"
+                      >
+                        browse
+                      </label>
+                    </p>
+                  )}
+                  <input
+                    id="pdf"
+                    type="file"
+                    accept="application/pdf,.pdf,.html,.htm,text/html"
+                    className="sr-only"
+                    onChange={(e) => selectPaperFile(e.target.files?.[0] ?? null)}
+                  />
+                </div>
                 <p className="mt-2 font-mono text-[11px] text-muted-foreground">
                   PDFs up to 60 pages, read 2 pages at a time.
                 </p>

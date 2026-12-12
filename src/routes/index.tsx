@@ -40,11 +40,16 @@ function Landing() {
           it as a timed online test with a live question palette and instant scoring.
         </p>
 
-        <div className="mt-8 flex flex-wrap gap-3">
+        <div className="mt-8 flex min-h-10 flex-wrap gap-3">
           {loading ? null : session ? (
-            <Button asChild size="lg">
-              <Link to="/dashboard">Go to dashboard</Link>
-            </Button>
+            <>
+              <Button asChild size="lg">
+                <Link to="/dashboard">Go to dashboard</Link>
+              </Button>
+              <Button asChild size="lg" variant="outline">
+                <Link to="/library">Browse library</Link>
+              </Button>
+            </>
           ) : (
             <Button asChild size="lg">
               <Link to="/auth">Sign in to begin</Link>

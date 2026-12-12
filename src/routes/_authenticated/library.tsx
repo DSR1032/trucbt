@@ -5,6 +5,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
+import { SearchInput } from "@/components/SearchInput";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -45,6 +46,7 @@ function Library() {
   const navigate = useNavigate();
   const loadSummaries = useServerFn(getPublishedPaperSummaries);
   const [selectedPaper, setSelectedPaper] = useState<PublishedPaperSummary | null>(null);
+  const [search, setSearch] = useState("");
   const [now, setNow] = useState(() => Date.now());
 
   const {
@@ -71,6 +73,15 @@ function Library() {
   });
 
   const papers = useMemo(() => summaryData?.papers ?? [], [summaryData]);
+  const filteredPapers = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return papers;
+    return papers.filter(
+      (paper) =>
+        paper.title.toLowerCase().includes(query) ||
+        (paper.subject ?? "").toLowerCase().includes(query),
+    );
+  }, [papers, search]);
 
   const hasLiveAttempt = useMemo(
     () =>
@@ -99,7 +110,18 @@ function Library() {
         <h1 className="mt-2 font-serif text-3xl tracking-tight">Available papers</h1>
         <p className="mt-2 text-sm text-muted-foreground">Choose a published paper to begin.</p>
 
-        <div className="mt-7 space-y-3">
+        {papers.length > 0 ? (
+          <div className="mt-6">
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search papers…"
+              ariaLabel="Search available papers"
+            />
+          </div>
+        ) : null}
+
+        <div className="mt-5 space-y-3">
           {isLoading ? (
             <p className="panel p-6 text-sm text-muted-foreground">Loading available papers…</p>
           ) : error ? (
@@ -110,8 +132,10 @@ function Library() {
             <p className="panel p-6 text-sm text-muted-foreground">
               No published papers are available yet.
             </p>
+          ) : filteredPapers.length === 0 ? (
+            <p className="panel p-6 text-sm text-muted-foreground">No papers match your search.</p>
           ) : (
-            papers.map((paper) => {
+            filteredPapers.map((paper) => {
               const paperAttempts = attempts.filter((a) => a.paper_id === paper.id);
               const activeAttempt = paperAttempts.find((a) => {
                 if (a.submitted_at !== null) return false;
