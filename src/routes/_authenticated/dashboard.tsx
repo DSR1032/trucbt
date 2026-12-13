@@ -310,10 +310,7 @@ function AdminDashboard() {
   return (
     <div>
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="label-eyebrow">Admin mode</p>
-          <h1 className="mt-2 font-serif text-3xl tracking-tight">Question papers</h1>
-        </div>
+        <h1 className="font-serif text-3xl tracking-tight">Question papers</h1>
         <Button asChild>
           <Link to="/upload">Upload a paper</Link>
         </Button>

@@ -49,28 +49,32 @@ export function AppHeader({
         </Link>
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           <nav aria-label="Main navigation" className="flex items-center gap-0.5 sm:gap-1">
-            <Button
-              variant={pathname === "/library" ? "secondary" : "ghost"}
-              size="sm"
-              className="px-1.5 text-xs sm:px-3 sm:text-sm"
-              asChild
-            >
-              <Link to="/library">
-                <LibraryBig aria-hidden="true" className="hidden sm:block" />
-                Library
-              </Link>
-            </Button>
-            <Button
-              variant={pathname === "/quick-test" ? "secondary" : "ghost"}
-              size="sm"
-              className="hidden sm:inline-flex sm:px-3 sm:text-sm"
-              asChild
-            >
-              <Link to="/quick-test">
-                <Zap aria-hidden="true" className="hidden sm:block" />
-                Quick test
-              </Link>
-            </Button>
+            {pathname !== "/library" ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="px-1.5 text-xs sm:px-3 sm:text-sm"
+                asChild
+              >
+                <Link to="/library">
+                  <LibraryBig aria-hidden="true" className="hidden sm:block" />
+                  Library
+                </Link>
+              </Button>
+            ) : null}
+            {pathname !== "/quick-test" ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="hidden sm:inline-flex sm:px-3 sm:text-sm"
+                asChild
+              >
+                <Link to="/quick-test">
+                  <Zap aria-hidden="true" className="hidden sm:block" />
+                  Quick test
+                </Link>
+              </Button>
+            ) : null}
             {pathname !== "/dashboard" ? (
               <Button
                 variant="ghost"
@@ -104,13 +108,17 @@ export function AppHeader({
                 {email ?? "Signed in"}
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem asChild className="sm:hidden">
-                <Link to="/quick-test">
-                  <Zap aria-hidden="true" />
-                  Quick test
-                </Link>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator className="sm:hidden" />
+              {pathname !== "/quick-test" ? (
+                <>
+                  <DropdownMenuItem asChild className="sm:hidden">
+                    <Link to="/quick-test">
+                      <Zap aria-hidden="true" />
+                      Quick test
+                    </Link>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator className="sm:hidden" />
+                </>
+              ) : null}
               <DropdownMenuItem onSelect={() => void handleSignOut()}>
                 <LogOut aria-hidden="true" />
                 Sign out
