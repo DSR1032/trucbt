@@ -63,7 +63,7 @@ export function AppHeader({
             <Button
               variant={pathname === "/quick-test" ? "secondary" : "ghost"}
               size="sm"
-              className="px-1.5 text-xs sm:px-3 sm:text-sm"
+              className="hidden sm:inline-flex sm:px-3 sm:text-sm"
               asChild
             >
               <Link to="/quick-test">
@@ -104,6 +104,13 @@ export function AppHeader({
                 {email ?? "Signed in"}
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
+              <DropdownMenuItem asChild className="sm:hidden">
+                <Link to="/quick-test">
+                  <Zap aria-hidden="true" />
+                  Quick test
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator className="sm:hidden" />
               <DropdownMenuItem onSelect={() => void handleSignOut()}>
                 <LogOut aria-hidden="true" />
                 Sign out
