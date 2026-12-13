@@ -42,17 +42,9 @@ function Landing() {
 
         <div className="mt-8 flex min-h-10 flex-wrap gap-3">
           {loading ? null : session ? (
-            <>
-              <Button asChild size="lg">
-                <Link to="/dashboard">Go to dashboard</Link>
-              </Button>
-              <Button asChild size="lg" variant="outline">
-                <Link to="/library">Browse library</Link>
-              </Button>
-              <Button asChild size="lg" variant="outline">
-                <Link to="/quick-test">Quick test</Link>
-              </Button>
-            </>
+            <Button asChild size="lg">
+              <Link to="/dashboard">Go to dashboard</Link>
+            </Button>
           ) : (
             <>
               <Button asChild size="lg">
