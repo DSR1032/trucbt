@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, BookOpen, Pencil, Trash2 } from "lucide-react";
+import { AlertTriangle, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
@@ -698,17 +698,9 @@ function StudentDashboard({ userId }: { userId: string }) {
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="label-eyebrow">Student mode</p>
-          <h1 className="mt-2 font-serif text-3xl tracking-tight">Your activity</h1>
-        </div>
-        <Button asChild>
-          <Link to="/library">
-            <BookOpen aria-hidden="true" />
-            Browse library
-          </Link>
-        </Button>
+      <div>
+        <p className="label-eyebrow">Student mode</p>
+        <h1 className="mt-2 font-serif text-3xl tracking-tight">Your activity</h1>
       </div>
 
       {activeAttempts.length > 0 ? (
