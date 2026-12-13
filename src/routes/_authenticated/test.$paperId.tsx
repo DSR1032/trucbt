@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Calculator } from "lucide-react";
@@ -84,7 +84,7 @@ function TestRunner() {
   const [calcOpen, setCalcOpen] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
 
-  const { data: questionData } = useQuery({
+  const { data: questionData, error: questionError } = useQuery({
     queryKey: ["exam-questions", paperId],
     queryFn: () => loadQuestions({ data: { paperId } }),
   });
@@ -354,7 +354,32 @@ function TestRunner() {
           </div>
         </div>
 
-        {questions.length === 0 ? (
+        {paper && !paper.published ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning-soft/50 px-4 py-2.5 text-xs">
+            <span>
+              <strong className="font-medium text-foreground">Draft preview</strong> — this paper is
+              not published to students yet.
+            </span>
+            <Button asChild size="sm" variant="outline">
+              <Link to="/papers/$paperId" params={{ paperId }}>
+                Back to paper review
+              </Link>
+            </Button>
+          </div>
+        ) : null}
+
+        {questionError ? (
+          <div className="panel mt-6 space-y-3 p-6 text-sm">
+            <p className="text-destructive">
+              {questionError instanceof Error
+                ? questionError.message
+                : "This paper is not available."}
+            </p>
+            <Button asChild size="sm" variant="outline">
+              <Link to="/library">Back to library</Link>
+            </Button>
+          </div>
+        ) : questions.length === 0 ? (
           <div className="panel mt-6 p-8 text-sm text-muted-foreground">Loading questions…</div>
         ) : (
           <div className="mt-6 grid gap-5 lg:grid-cols-[1fr_280px]">

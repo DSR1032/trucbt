@@ -74,7 +74,11 @@ function ResultsPage() {
       <main className="mx-auto max-w-4xl px-4 py-8 sm:px-5 sm:py-10">
         <p className="label-eyebrow">
           {attempt
-            ? `Results · ${attempt.examMode === "practice" ? "Practice mode" : "Exam mode"} · ${getNegativeMarkingLabel(attempt.negativeMarking, true)}`
+            ? `Results · ${
+                attempt.examMode === "practice"
+                  ? "Practice mode · No negative marking"
+                  : `Exam mode · ${getNegativeMarkingLabel(attempt.negativeMarking, true)}`
+              }`
             : "Results · Summary"}
         </p>
         <h1 className="mt-2 font-serif text-3xl tracking-tight">

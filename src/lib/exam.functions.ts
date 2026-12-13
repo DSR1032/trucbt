@@ -47,6 +47,7 @@ export type ExamPaperInfo = {
   title: string;
   subject: string | null;
   duration_minutes: number;
+  published: boolean;
   negativeMarking: NegativeMarkingMode;
 };
 
@@ -312,69 +313,79 @@ export const getPublishedPaperSummaries = createServerFn({ method: "POST" })
     };
   });
 
-/** Signed-in students/admins: questions for a published paper, without the answer key. */
+/** Signed-in students/admins: questions for a published paper (or draft for admins), without keys. */
 export const getExamQuestions = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => z.object({ paperId: z.string().uuid() }).parse(input))
-  .handler(async ({ data }): Promise<{ paper: ExamPaperInfo; questions: ExamQuestion[] }> => {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  .handler(
+    async ({ data, context }): Promise<{ paper: ExamPaperInfo; questions: ExamQuestion[] }> => {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    let paper: {
-      id: string;
-      title: string;
-      subject: string | null;
-      duration_minutes: number;
-      published: boolean;
-      negative_marking?: string | null;
-    } | null = null;
+      let paper: {
+        id: string;
+        title: string;
+        subject: string | null;
+        duration_minutes: number;
+        published: boolean;
+        negative_marking?: string | null;
+      } | null = null;
 
-    const { data: fullPaper, error: paperError } = await supabaseAdmin
-      .from("papers")
-      .select("id, title, subject, duration_minutes, published, negative_marking")
-      .eq("id", data.paperId)
-      .maybeSingle();
-
-    if (paperError && isMissingColumnError(paperError)) {
-      const { data: fallbackPaper, error: fallbackError } = await supabaseAdmin
+      const { data: fullPaper, error: paperError } = await supabaseAdmin
         .from("papers")
-        .select("id, title, subject, duration_minutes, published")
+        .select("id, title, subject, duration_minutes, published, negative_marking")
         .eq("id", data.paperId)
         .maybeSingle();
-      if (fallbackError) throw fallbackError;
-      paper = fallbackPaper;
-    } else if (paperError) {
-      throw paperError;
-    } else {
-      paper = fullPaper;
-    }
 
-    if (!paper || !paper.published) throw new Error("This paper is not available.");
+      if (paperError && isMissingColumnError(paperError)) {
+        const { data: fallbackPaper, error: fallbackError } = await supabaseAdmin
+          .from("papers")
+          .select("id, title, subject, duration_minutes, published")
+          .eq("id", data.paperId)
+          .maybeSingle();
+        if (fallbackError) throw fallbackError;
+        paper = fallbackPaper;
+      } else if (paperError) {
+        throw paperError;
+      } else {
+        paper = fullPaper;
+      }
 
-    const { data: rows, error } = await supabaseAdmin
-      .from("questions")
-      .select("id, position, text, options, marks, source_page")
-      .eq("paper_id", data.paperId)
-      .order("position", { ascending: true });
-    if (error) throw error;
+      if (!paper) throw new Error("This paper is not available.");
+      if (!paper.published) {
+        const { data: isAdmin } = await context.supabase.rpc("has_role", {
+          _user_id: context.userId,
+          _role: "admin",
+        });
+        if (!isAdmin) throw new Error("This paper is not available.");
+      }
 
-    return {
-      paper: {
-        id: paper.id,
-        title: paper.title,
-        subject: paper.subject,
-        duration_minutes: paper.duration_minutes,
-        negativeMarking: normalizeNegativeMarking(paper.negative_marking),
-      },
-      questions: (rows ?? []).map((row) => ({
-        id: row.id,
-        position: row.position,
-        text: row.text,
-        options: Array.isArray(row.options) ? (row.options as string[]) : [],
-        marks: row.marks,
-        source_page: row.source_page,
-      })),
-    };
-  });
+      const { data: rows, error } = await supabaseAdmin
+        .from("questions")
+        .select("id, position, text, options, marks, source_page")
+        .eq("paper_id", data.paperId)
+        .order("position", { ascending: true });
+      if (error) throw error;
+
+      return {
+        paper: {
+          id: paper.id,
+          title: paper.title,
+          subject: paper.subject,
+          duration_minutes: paper.duration_minutes,
+          published: paper.published,
+          negativeMarking: normalizeNegativeMarking(paper.negative_marking),
+        },
+        questions: (rows ?? []).map((row) => ({
+          id: row.id,
+          position: row.position,
+          text: row.text,
+          options: Array.isArray(row.options) ? (row.options as string[]) : [],
+          marks: row.marks,
+          source_page: row.source_page,
+        })),
+      };
+    },
+  );
 
 /** Signed-in: grade an attempt server-side and store the result. */
 export const submitAttempt = createServerFn({ method: "POST" })

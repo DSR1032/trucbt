@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { CheckCheck, ChevronDown, ChevronUp, Eye, Plus, Save } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
@@ -8,8 +9,8 @@ import { AppHeader } from "@/components/AppHeader";
 import { MathText } from "@/components/MathText";
 import { PageViewer } from "@/components/PageViewer";
 import { QuestionOptionsEditor } from "@/components/QuestionOptionsEditor";
+import { SearchInput } from "@/components/SearchInput";
 import { renderPdfPages } from "@/lib/pdf";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -53,13 +54,100 @@ type EditableQuestion = {
   source_page: number | null;
 };
 
+type ReviewFilter = "all" | "needs_review" | "verified" | "missing_key";
+
+function toEditable(q: {
+  id: string;
+  position: number;
+  text: string;
+  options: unknown;
+  correct_index: number | null;
+  marks: number;
+  verified: boolean;
+  source_page: number | null;
+}): EditableQuestion {
+  return {
+    id: q.id,
+    position: q.position,
+    text: q.text,
+    options: Array.isArray(q.options) ? (q.options as string[]) : [],
+    correct_index: q.correct_index,
+    marks: q.marks,
+    verified: q.verified,
+    source_page: q.source_page,
+  };
+}
+
+function isQuestionDirty(current: EditableQuestion, saved: EditableQuestion | undefined): boolean {
+  if (!saved) return true;
+  if (
+    current.text !== saved.text ||
+    current.correct_index !== saved.correct_index ||
+    current.marks !== saved.marks ||
+    current.source_page !== saved.source_page ||
+    current.position !== saved.position
+  ) {
+    return true;
+  }
+  return JSON.stringify(current.options) !== JSON.stringify(saved.options);
+}
+
+function matchesReviewFilter(row: EditableQuestion, filter: ReviewFilter): boolean {
+  switch (filter) {
+    case "needs_review":
+      return !row.verified;
+    case "verified":
+      return row.verified;
+    case "missing_key":
+      return row.correct_index === null;
+    case "all":
+      return true;
+  }
+}
+
+function getJumpButtonClass(row: EditableQuestion, isDirty: boolean): string {
+  const ring = isDirty ? " ring-2 ring-foreground/40" : "";
+  if (row.correct_index === null) {
+    return `border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/20${ring}`;
+  }
+  if (row.verified) {
+    return `border-accent/40 bg-accent-soft text-accent hover:bg-accent/20${ring}`;
+  }
+  return `border-warning/40 bg-warning-soft/70 text-warning hover:bg-warning-soft${ring}`;
+}
+
+async function persistPositionsBatch(updates: Array<{ id: string; position: number }>) {
+  for (let i = 0; i < updates.length; i += 10) {
+    const chunk = updates.slice(i, i + 10);
+    await Promise.all(
+      chunk.map(async (item) => {
+        const { error } = await supabase
+          .from("questions")
+          .update({ position: item.position })
+          .eq("id", item.id);
+        if (error) throw error;
+      }),
+    );
+  }
+}
+
 function PaperReview() {
   const { paperId } = Route.useParams();
   const { role, user, loading } = useSession();
   const [rows, setRows] = useState<EditableQuestion[]>([]);
+  const [savedById, setSavedById] = useState<Record<string, EditableQuestion>>({});
+  const [filter, setFilter] = useState<ReviewFilter>("all");
+  const [search, setSearch] = useState("");
+  const [mapOpen, setMapOpen] = useState(true);
   const [viewerPage, setViewerPage] = useState<number | null | undefined>(undefined);
   const [attaching, setAttaching] = useState<string | null>(null);
+  const [bulkStatus, setBulkStatus] = useState<string | null>(null);
+  const [deletingTarget, setDeletingTarget] = useState<{
+    row: EditableQuestion;
+    displayNumber: number;
+  } | null>(null);
   const [publishWarningOpen, setPublishWarningOpen] = useState(false);
+  const hydratedPaperRef = useRef<string | null>(null);
   const queryClient = useQueryClient();
 
   async function attachPdf(file: File) {
@@ -113,26 +201,24 @@ function PaperReview() {
   });
 
   useEffect(() => {
-    if (!questions) return;
-    setRows(
-      questions.map((q) => ({
-        id: q.id,
-        position: q.position,
-        text: q.text,
-        options: Array.isArray(q.options) ? (q.options as string[]) : [],
-        correct_index: q.correct_index,
-        marks: q.marks,
-        verified: q.verified,
-        source_page: q.source_page,
-      })),
-    );
-  }, [questions]);
+    if (!questions || hydratedPaperRef.current === paperId) return;
+    const mapped = questions.map(toEditable);
+    hydratedPaperRef.current = paperId;
+    setFilter("all");
+    setSearch("");
+    setRows(mapped);
+    setSavedById(Object.fromEntries(mapped.map((item) => [item.id, item])));
+  }, [paperId, questions]);
 
-  function patch(index: number, next: Partial<EditableQuestion>) {
-    setRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...next } : row)));
+  function patchRow(id: string, next: Partial<EditableQuestion>) {
+    setRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...next } : row)));
   }
 
-  async function saveQuestion(row: EditableQuestion) {
+  async function saveSingleQuestion(row: EditableQuestion, displayNumber: number) {
+    if (!row.text.trim()) {
+      toast.error(`Q${displayNumber} question text cannot be empty.`);
+      return;
+    }
     const { error } = await supabase
       .from("questions")
       .update({
@@ -148,17 +234,250 @@ function PaperReview() {
       toast.error(error.message);
       return;
     }
-    setRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, verified: true } : r)));
-    toast.success("Question saved.");
+    const savedRow: EditableQuestion = { ...row, verified: true };
+    setRows((prev) => prev.map((r) => (r.id === row.id ? savedRow : r)));
+    setSavedById((prev) => ({ ...prev, [row.id]: savedRow }));
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["admin-paper-question-stats"] }),
+      queryClient.invalidateQueries({ queryKey: ["published-paper-summaries"] }),
+    ]);
+    toast.success(`Q${displayNumber} saved & verified.`);
   }
 
-  async function deleteQuestion(id: string) {
-    const { error } = await supabase.from("questions").delete().eq("id", id);
-    if (error) {
-      toast.error(error.message);
+  async function saveQuestionList(targets: EditableQuestion[]) {
+    for (let i = 0; i < targets.length; i += 10) {
+      const chunk = targets.slice(i, i + 10);
+      await Promise.all(
+        chunk.map(async (row) => {
+          const { error } = await supabase
+            .from("questions")
+            .update({
+              text: row.text,
+              options: row.options,
+              correct_index: row.correct_index,
+              marks: row.marks,
+              verified: true,
+              source_page: row.source_page,
+            })
+            .eq("id", row.id);
+          if (error) throw error;
+        }),
+      );
+    }
+    const updatedMap = new Map(targets.map((r) => [r.id, { ...r, verified: true }]));
+    setRows((prev) => prev.map((r) => updatedMap.get(r.id) ?? r));
+    setSavedById((prev) => {
+      const next = { ...prev };
+      for (const [id, val] of updatedMap) next[id] = val;
+      return next;
+    });
+  }
+
+  const dirtyRows = useMemo(
+    () => rows.filter((row) => isQuestionDirty(row, savedById[row.id])),
+    [rows, savedById],
+  );
+
+  async function handleSaveAllDirty() {
+    if (dirtyRows.length === 0) return;
+    const emptyIdx = rows.findIndex((r) => isQuestionDirty(r, savedById[r.id]) && !r.text.trim());
+    if (emptyIdx !== -1) {
+      toast.error(`Q${emptyIdx + 1} question text cannot be empty.`);
       return;
     }
-    setRows((prev) => prev.filter((r) => r.id !== id));
+    setBulkStatus("Saving edits…");
+    try {
+      await saveQuestionList(dirtyRows);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["admin-paper-question-stats"] }),
+        queryClient.invalidateQueries({ queryKey: ["published-paper-summaries"] }),
+      ]);
+      toast.success(`${dirtyRows.length} question(s) saved & verified.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not save edits.");
+    } finally {
+      setBulkStatus(null);
+    }
+  }
+
+  const verifiableUnverifiedCount = useMemo(
+    () => rows.filter((r) => !r.verified && r.correct_index !== null).length,
+    [rows],
+  );
+
+  async function handleVerifyRemaining() {
+    const dirtyWithKey = dirtyRows.filter((r) => r.correct_index !== null);
+    const emptyDirtyIdx = rows.findIndex(
+      (r) => r.correct_index !== null && isQuestionDirty(r, savedById[r.id]) && !r.text.trim(),
+    );
+    if (emptyDirtyIdx !== -1) {
+      toast.error(`Q${emptyDirtyIdx + 1} question text cannot be empty before saving.`);
+      return;
+    }
+
+    setBulkStatus("Verifying…");
+    try {
+      const dirtyWithKeySet = new Set(dirtyWithKey.map((d) => d.id));
+      if (dirtyWithKey.length > 0) {
+        await saveQuestionList(dirtyWithKey);
+      }
+
+      const remainingIds = rows
+        .filter((r) => !r.verified && r.correct_index !== null && !dirtyWithKeySet.has(r.id))
+        .map((r) => r.id);
+
+      for (let i = 0; i < remainingIds.length; i += 100) {
+        const chunk = remainingIds.slice(i, i + 100);
+        const { error } = await supabase
+          .from("questions")
+          .update({ verified: true })
+          .eq("paper_id", paperId)
+          .in("id", chunk);
+        if (error) throw error;
+      }
+
+      const verifiedSet = new Set(remainingIds);
+      setRows((prev) => prev.map((r) => (verifiedSet.has(r.id) ? { ...r, verified: true } : r)));
+      setSavedById((prev) => {
+        const next = { ...prev };
+        for (const id of remainingIds) {
+          const item = next[id];
+          if (item) next[id] = { ...item, verified: true };
+        }
+        return next;
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["admin-paper-question-stats"] }),
+        queryClient.invalidateQueries({ queryKey: ["published-paper-summaries"] }),
+      ]);
+      const totalVerifiedNow = dirtyWithKey.length + remainingIds.length;
+      const skippedNoKey = rows.filter((r) => r.correct_index === null).length;
+      toast.success(
+        skippedNoKey > 0
+          ? `${totalVerifiedNow} question(s) verified. ${skippedNoKey} still missing an answer key.`
+          : `${totalVerifiedNow} question(s) verified.`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not verify remaining questions.");
+    } finally {
+      setBulkStatus(null);
+    }
+  }
+
+  async function insertQuestionAt(insertIndex: number) {
+    setBulkStatus("Adding question…");
+    try {
+      const clamped = Math.max(0, Math.min(rows.length, insertIndex));
+      const newPosition = clamped + 1;
+      const shiftedRows = rows.slice(clamped).map((row, offset) => ({
+        row,
+        nextPosition: newPosition + offset + 1,
+      }));
+      if (shiftedRows.length > 0) {
+        await persistPositionsBatch(
+          [...shiftedRows]
+            .reverse()
+            .map(({ row, nextPosition }) => ({ id: row.id, position: nextPosition })),
+        );
+      }
+
+      const previousRow = clamped > 0 ? rows[clamped - 1] : rows[0];
+      const { data: inserted, error } = await supabase
+        .from("questions")
+        .insert({
+          paper_id: paperId,
+          position: newPosition,
+          text: "",
+          options: ["", "", "", ""],
+          correct_index: null,
+          marks: 1,
+          verified: false,
+          source_page: previousRow?.source_page ?? null,
+        })
+        .select("id, position, text, options, correct_index, marks, verified, source_page")
+        .single();
+      if (error) throw error;
+
+      const created = toEditable(inserted);
+      const posById = new Map(shiftedRows.map(({ row, nextPosition }) => [row.id, nextPosition]));
+
+      setRows((prev) => {
+        const updated = prev.map((r) => {
+          const np = posById.get(r.id);
+          return np !== undefined ? { ...r, position: np } : r;
+        });
+        updated.splice(clamped, 0, created);
+        return updated;
+      });
+      setSavedById((prev) => {
+        const next: Record<string, EditableQuestion> = { ...prev, [created.id]: created };
+        for (const [id, np] of posById) {
+          const item = next[id];
+          if (item) next[id] = { ...item, position: np };
+        }
+        return next;
+      });
+      setFilter("all");
+      setSearch("");
+      await queryClient.invalidateQueries({ queryKey: ["admin-paper-question-stats"] });
+      toast.success(`Added blank question at Q${clamped + 1}.`);
+      window.setTimeout(() => {
+        document.getElementById(`review-q-${created.id}`)?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+      }, 40);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not add question.");
+    } finally {
+      setBulkStatus(null);
+    }
+  }
+
+  async function confirmDeleteQuestion() {
+    if (!deletingTarget) return;
+    const { row: target, displayNumber } = deletingTarget;
+    setBulkStatus("Deleting…");
+    try {
+      const { error } = await supabase.from("questions").delete().eq("id", target.id);
+      if (error) throw error;
+
+      const targetIndex = rows.findIndex((r) => r.id === target.id);
+      const remaining = rows.filter((r) => r.id !== target.id);
+      const shiftedUpdates =
+        targetIndex >= 0
+          ? remaining
+              .slice(targetIndex)
+              .map((r, offset) => ({ id: r.id, position: targetIndex + offset + 1 }))
+          : [];
+      if (shiftedUpdates.length > 0) {
+        await persistPositionsBatch(shiftedUpdates);
+      }
+
+      const posById = new Map(shiftedUpdates.map((item) => [item.id, item.position]));
+      setRows(
+        remaining.map((r) => {
+          const np = posById.get(r.id);
+          return np !== undefined ? { ...r, position: np } : r;
+        }),
+      );
+      setSavedById((prev) => {
+        const next = { ...prev };
+        delete next[target.id];
+        for (const [id, np] of posById) {
+          const item = next[id];
+          if (item) next[id] = { ...item, position: np };
+        }
+        return next;
+      });
+      setDeletingTarget(null);
+      await queryClient.invalidateQueries({ queryKey: ["admin-paper-question-stats"] });
+      toast.success(`Deleted Q${displayNumber}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete question.");
+    } finally {
+      setBulkStatus(null);
+    }
   }
 
   async function commitPublish(nextPublished: boolean) {
@@ -193,6 +512,40 @@ function PaperReview() {
 
   const verifiedCount = rows.filter((r) => r.verified).length;
   const unverifiedCount = rows.length - verifiedCount;
+  const missingKeyCount = rows.filter((r) => r.correct_index === null).length;
+
+  const indexedRows = useMemo(
+    () => rows.map((row, index) => ({ row, displayNumber: index + 1 })),
+    [rows],
+  );
+
+  const filteredEntries = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return indexedRows.filter(({ row, displayNumber }) => {
+      if (!matchesReviewFilter(row, filter)) return false;
+      if (!query) return true;
+      if (`q${displayNumber}` === query || String(displayNumber) === query) return true;
+      if (row.text.toLowerCase().includes(query)) return true;
+      return row.options.some((opt) => opt.toLowerCase().includes(query));
+    });
+  }, [filter, indexedRows, search]);
+
+  function jumpToQuestion(rowId: string) {
+    const visible = filteredEntries.some((entry) => entry.row.id === rowId);
+    if (!visible) {
+      setFilter("all");
+      setSearch("");
+    }
+    window.setTimeout(
+      () => {
+        document.getElementById(`review-q-${rowId}`)?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      },
+      visible ? 0 : 40,
+    );
+  }
 
   if (loading || !role) {
     return (
@@ -222,12 +575,15 @@ function PaperReview() {
       <main className="mx-auto max-w-4xl px-4 py-8 sm:px-5 sm:py-10">
         <p className="label-eyebrow">Admin mode · Extraction review</p>
         <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
-          <h1 className="min-w-0 font-serif text-3xl tracking-tight">{paper?.title ?? "Paper"}</h1>
-          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
-            <span className="w-full font-mono text-xs text-muted-foreground sm:w-auto">
-              {rows.length} questions · {verifiedCount}/{rows.length} verified ·{" "}
+          <div className="min-w-0">
+            <h1 className="font-serif text-3xl tracking-tight">{paper?.title ?? "Paper"}</h1>
+            <p className="mt-1 font-mono text-xs text-muted-foreground">
+              {rows.length} questions · {verifiedCount}/{rows.length} verified
+              {missingKeyCount > 0 ? ` · ${missingKeyCount} missing key` : ""} ·{" "}
               {paper?.duration_minutes} min
-            </span>
+            </p>
+          </div>
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
             <label className="inline-flex h-9 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md border border-input px-3 text-sm hover:bg-muted">
               {attaching ?? "Attach original PDF"}
               <input
@@ -242,96 +598,301 @@ function PaperReview() {
                 }}
               />
             </label>
-            <Button variant="outline" onClick={() => setViewerPage(null)}>
+            <Button variant="outline" size="sm" onClick={() => setViewerPage(null)}>
               Original pages
             </Button>
-            <Button onClick={togglePublish} variant={paper?.published ? "secondary" : "default"}>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/test/$paperId" params={{ paperId }} search={{ mode: "practice" }}>
+                <Eye aria-hidden="true" />
+                Preview as student
+              </Link>
+            </Button>
+            <Button
+              size="sm"
+              onClick={togglePublish}
+              variant={paper?.published ? "secondary" : "default"}
+            >
               {paper?.published ? "Unpublish" : "Publish paper"}
             </Button>
           </div>
         </div>
 
-        <div className="mt-7 space-y-4">
-          {rows.map((row, index) => (
-            <div key={row.id} className="panel min-w-0 p-4 sm:p-5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-xs text-muted-foreground">Q{index + 1}</span>
-                <span
-                  className={
-                    row.verified
-                      ? "rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-medium text-accent"
-                      : "rounded-full bg-warning-soft px-2.5 py-0.5 text-[11px] font-medium text-warning"
-                  }
+        <section className="panel mt-6 space-y-4 p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div
+              role="group"
+              aria-label="Filter review questions by status"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {(
+                [
+                  { key: "all", label: `All (${rows.length})` },
+                  { key: "needs_review", label: `Needs review (${unverifiedCount})` },
+                  { key: "verified", label: `Verified (${verifiedCount})` },
+                  { key: "missing_key", label: `Missing key (${missingKeyCount})` },
+                ] as const
+              ).map((tab) => (
+                <Button
+                  key={tab.key}
+                  type="button"
+                  size="sm"
+                  variant={filter === tab.key ? "secondary" : "ghost"}
+                  onClick={() => setFilter(tab.key)}
                 >
-                  {row.verified ? "Verified" : "Needs review"}
+                  {tab.label}
+                </Button>
+              ))}
+            </div>
+
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search questions…"
+              ariaLabel="Search questions in paper"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={bulkStatus !== null}
+                onClick={() => void insertQuestionAt(rows.length)}
+              >
+                <Plus aria-hidden="true" />
+                Add question
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={dirtyRows.length > 0 ? "default" : "outline"}
+                disabled={bulkStatus !== null || dirtyRows.length === 0}
+                onClick={() => void handleSaveAllDirty()}
+              >
+                <Save aria-hidden="true" />
+                {bulkStatus === "Saving edits…" ? "Saving…" : `Save edits (${dirtyRows.length})`}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={bulkStatus !== null || verifiableUnverifiedCount === 0}
+                onClick={() => void handleVerifyRemaining()}
+              >
+                <CheckCheck aria-hidden="true" />
+                {bulkStatus === "Verifying…"
+                  ? "Verifying…"
+                  : `Verify all with key (${verifiableUnverifiedCount})`}
+              </Button>
+            </div>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setMapOpen((open) => !open)}
+              aria-expanded={mapOpen}
+            >
+              {mapOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+              {mapOpen ? "Hide jump strip" : `Question map (${rows.length})`}
+            </Button>
+          </div>
+
+          {mapOpen && rows.length > 0 ? (
+            <div className="space-y-2 border-t border-border pt-3">
+              <div
+                role="navigation"
+                aria-label="Question jump strip"
+                className="grid grid-cols-[repeat(auto-fill,minmax(2.35rem,1fr))] gap-1.5"
+              >
+                {indexedRows.map(({ row, displayNumber }) => {
+                  const dirty = isQuestionDirty(row, savedById[row.id]);
+                  return (
+                    <button
+                      key={row.id}
+                      type="button"
+                      onClick={() => jumpToQuestion(row.id)}
+                      aria-label={`Jump to question ${displayNumber}`}
+                      title={`Q${displayNumber}${row.correct_index === null ? " (Missing key)" : row.verified ? " (Verified)" : " (Needs review)"}${dirty ? " · Unsaved" : ""}`}
+                      className={`h-8 rounded border font-mono text-xs tabular-nums transition-colors ${getJumpButtonClass(row, dirty)}`}
+                    >
+                      {displayNumber}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-2.5 rounded-sm bg-accent" /> Verified
                 </span>
-              </div>
-
-              <Textarea
-                className="mt-3"
-                rows={2}
-                value={row.text}
-                onChange={(e) => patch(index, { text: e.target.value })}
-              />
-              <div className="mt-3 border-t border-border pt-3 font-serif leading-relaxed">
-                <MathText text={row.text} />
-              </div>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <span className="text-xs text-muted-foreground">Original page</span>
-                <Input
-                  type="number"
-                  min={1}
-                  className="h-8 w-20"
-                  value={row.source_page ?? ""}
-                  onChange={(e) =>
-                    patch(index, { source_page: e.target.value ? Number(e.target.value) : null })
-                  }
-                />
-                <Button size="sm" variant="outline" onClick={() => setViewerPage(row.source_page)}>
-                  View
-                </Button>
-                {row.source_page && !splitFigureNotice(row.text).figureNotice ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      patch(index, {
-                        text: `${row.text.trimEnd()}\n[Figure: shown on the original paper's page ${row.source_page}]`,
-                      })
-                    }
-                  >
-                    + Flag figure
-                  </Button>
-                ) : null}
-              </div>
-
-              <QuestionOptionsEditor
-                options={row.options}
-                correctIndex={row.correct_index}
-                onChangeOptions={(next) => patch(index, { options: next })}
-                onChangeCorrectIndex={(optionIndex) => patch(index, { correct_index: optionIndex })}
-              />
-
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                <Button size="sm" onClick={() => saveQuestion(row)}>
-                  Save &amp; verify
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => deleteQuestion(row.id)}>
-                  Delete
-                </Button>
-                <span className="ml-auto flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
-                  marks
-                  <Input
-                    className="h-8 w-16"
-                    type="number"
-                    min={1}
-                    value={row.marks}
-                    onChange={(e) => patch(index, { marks: Number(e.target.value) || 1 })}
-                  />
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-2.5 rounded-sm bg-warning" /> Needs review
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-2.5 rounded-sm bg-destructive" /> Missing key
                 </span>
               </div>
             </div>
-          ))}
+          ) : null}
+        </section>
+
+        <div className="mt-6 space-y-4">
+          {rows.length === 0 ? (
+            <div className="panel p-6 text-sm text-muted-foreground">
+              No questions in this paper yet. Click <strong>Add question</strong> above to create
+              one.
+            </div>
+          ) : filteredEntries.length === 0 ? (
+            <div className="panel flex flex-wrap items-center justify-between gap-3 p-6 text-sm text-muted-foreground">
+              <span>No questions match this filter.</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setFilter("all");
+                  setSearch("");
+                }}
+              >
+                Show all ({rows.length})
+              </Button>
+            </div>
+          ) : null}
+
+          {filteredEntries.map(({ row, displayNumber }) => {
+            const dirty = isQuestionDirty(row, savedById[row.id]);
+            return (
+              <div
+                key={row.id}
+                id={`review-q-${row.id}`}
+                className="panel min-w-0 scroll-mt-20 p-4 sm:p-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-xs text-muted-foreground">Q{displayNumber}</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {dirty ? (
+                      <span className="rounded-full border border-border bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground">
+                        Unsaved
+                      </span>
+                    ) : null}
+                    {row.correct_index === null ? (
+                      <span className="rounded-full bg-destructive/10 px-2.5 py-0.5 text-[11px] font-medium text-destructive">
+                        Missing key
+                      </span>
+                    ) : null}
+                    <span
+                      className={
+                        row.verified
+                          ? "rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-medium text-accent"
+                          : "rounded-full bg-warning-soft px-2.5 py-0.5 text-[11px] font-medium text-warning"
+                      }
+                    >
+                      {row.verified ? "Verified" : "Needs review"}
+                    </span>
+                  </div>
+                </div>
+
+                <Textarea
+                  className="mt-3"
+                  rows={2}
+                  placeholder="Enter question statement (supports $LaTeX$ math)…"
+                  value={row.text}
+                  onChange={(e) => patchRow(row.id, { text: e.target.value })}
+                />
+                <div className="mt-3 border-t border-border pt-3 font-serif leading-relaxed">
+                  {row.text.trim() ? (
+                    <MathText text={row.text} />
+                  ) : (
+                    <span className="text-xs italic text-muted-foreground">
+                      Question preview will render here…
+                    </span>
+                  )}
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-muted-foreground">Original page</span>
+                  <Input
+                    type="number"
+                    min={1}
+                    className="h-8 w-20"
+                    value={row.source_page ?? ""}
+                    onChange={(e) =>
+                      patchRow(row.id, {
+                        source_page: e.target.value ? Number(e.target.value) : null,
+                      })
+                    }
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setViewerPage(row.source_page)}
+                  >
+                    View
+                  </Button>
+                  {row.source_page && !splitFigureNotice(row.text).figureNotice ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        patchRow(row.id, {
+                          text: `${row.text.trimEnd()}\n[Figure: shown on the original paper's page ${row.source_page}]`,
+                        })
+                      }
+                    >
+                      + Flag figure
+                    </Button>
+                  ) : null}
+                </div>
+
+                <QuestionOptionsEditor
+                  options={row.options}
+                  correctIndex={row.correct_index}
+                  onChangeOptions={(next) => patchRow(row.id, { options: next })}
+                  onChangeCorrectIndex={(optionIndex) =>
+                    patchRow(row.id, { correct_index: optionIndex })
+                  }
+                />
+
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    disabled={bulkStatus !== null}
+                    onClick={() => void saveSingleQuestion(row, displayNumber)}
+                  >
+                    Save &amp; verify
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={bulkStatus !== null}
+                    onClick={() => void insertQuestionAt(displayNumber)}
+                  >
+                    <Plus aria-hidden="true" />
+                    Insert after
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={bulkStatus !== null}
+                    onClick={() => setDeletingTarget({ row, displayNumber })}
+                  >
+                    Delete
+                  </Button>
+                  <span className="ml-auto flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                    marks
+                    <Input
+                      className="h-8 w-16"
+                      type="number"
+                      min={1}
+                      value={row.marks}
+                      onChange={(e) => patchRow(row.id, { marks: Number(e.target.value) || 1 })}
+                    />
+                  </span>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </main>
       {viewerPage !== undefined ? (
@@ -342,6 +903,34 @@ function PaperReview() {
           onClose={() => setViewerPage(undefined)}
         />
       ) : null}
+
+      <AlertDialog
+        open={deletingTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeletingTarget(null);
+        }}
+      >
+        <AlertDialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-lg">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Q{deletingTarget?.displayNumber}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes Q{deletingTarget?.displayNumber} from{" "}
+              <strong className="font-medium text-foreground">{paper?.title}</strong> and renumbers
+              subsequent questions.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={bulkStatus !== null}
+              onClick={() => void confirmDeleteQuestion()}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {bulkStatus === "Deleting…" ? "Deleting…" : "Delete question"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={publishWarningOpen} onOpenChange={setPublishWarningOpen}>
         <AlertDialogContent className="w-[calc(100vw-2rem)] max-w-md rounded-lg">
