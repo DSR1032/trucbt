@@ -847,17 +847,12 @@ function StudentDashboard({ userId }: { userId: string }) {
       </section>
 
       {completedAttempts.length > 0 ? (
-        <section className="panel flex flex-wrap items-center justify-between gap-4 bg-secondary/30 p-5">
-          <div className="min-w-0">
-            <p className="text-sm font-medium">Ready for another paper?</p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Browse our exam catalogue in the Library to search papers and launch Timed exam or
-              Practice mode.
-            </p>
-          </div>
-          <Button asChild size="sm" variant="outline">
-            <Link to="/library">Browse exam catalogue</Link>
-          </Button>
+        <section className="panel bg-secondary/30 p-5">
+          <p className="text-sm font-medium">Ready for another paper?</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Browse our exam catalogue in the Library to search papers and launch Timed exam or
+            Practice mode.
+          </p>
         </section>
       ) : null}
     </div>
