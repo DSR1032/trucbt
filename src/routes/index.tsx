@@ -49,11 +49,19 @@ function Landing() {
               <Button asChild size="lg" variant="outline">
                 <Link to="/library">Browse library</Link>
               </Button>
+              <Button asChild size="lg" variant="outline">
+                <Link to="/quick-test">Quick test</Link>
+              </Button>
             </>
           ) : (
-            <Button asChild size="lg">
-              <Link to="/auth">Sign in to begin</Link>
-            </Button>
+            <>
+              <Button asChild size="lg">
+                <Link to="/auth">Sign in to begin</Link>
+              </Button>
+              <Button asChild size="lg" variant="outline">
+                <Link to="/quick-test">Try Quick Test</Link>
+              </Button>
+            </>
           )}
         </div>
 

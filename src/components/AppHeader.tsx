@@ -1,6 +1,6 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, LayoutDashboard, LibraryBig, LogOut } from "lucide-react";
+import { ChevronDown, LayoutDashboard, LibraryBig, LogOut, Zap } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,11 +48,11 @@ export function AppHeader({
           </span>
         </Link>
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-          <nav aria-label="Main navigation" className="flex items-center gap-1">
+          <nav aria-label="Main navigation" className="flex items-center gap-0.5 sm:gap-1">
             <Button
               variant={pathname === "/library" ? "secondary" : "ghost"}
               size="sm"
-              className="px-2 sm:px-3"
+              className="px-1.5 text-xs sm:px-3 sm:text-sm"
               asChild
             >
               <Link to="/library">
@@ -60,8 +60,24 @@ export function AppHeader({
                 Library
               </Link>
             </Button>
+            <Button
+              variant={pathname === "/quick-test" ? "secondary" : "ghost"}
+              size="sm"
+              className="px-1.5 text-xs sm:px-3 sm:text-sm"
+              asChild
+            >
+              <Link to="/quick-test">
+                <Zap aria-hidden="true" className="hidden sm:block" />
+                Quick test
+              </Link>
+            </Button>
             {pathname !== "/dashboard" ? (
-              <Button variant="ghost" size="sm" className="px-2 sm:px-3" asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="px-1.5 text-xs sm:px-3 sm:text-sm"
+                asChild
+              >
                 <Link to="/dashboard">
                   <LayoutDashboard aria-hidden="true" className="hidden sm:block" />
                   Dashboard
