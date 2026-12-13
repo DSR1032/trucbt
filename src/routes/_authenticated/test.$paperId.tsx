@@ -21,6 +21,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  loadLocalQuestionTimes,
+  sanitizeQuestionTimes,
+  saveLocalQuestionTimes,
+} from "@/lib/analytics";
 import { getExamQuestions, submitAttempt, type ExamQuestion } from "@/lib/exam.functions";
 import { formatDuration, OPTION_LETTERS, splitFigureNotice } from "@/lib/format";
 import {
@@ -80,6 +85,8 @@ function TestRunner() {
   const [submitting, setSubmitting] = useState(false);
   const submittedRef = useRef(false);
   const latestAnswersRef = useRef<Record<string, number>>({});
+  const questionMsRef = useRef<Record<string, number>>({});
+  const activeQuestionTimerRef = useRef<{ questionId: string; startedAtMs: number } | null>(null);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [calcOpen, setCalcOpen] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
@@ -229,23 +236,72 @@ function TestRunner() {
     ? Math.max(0, Math.floor((now - new Date(attempt.started_at).getTime()) / 1000))
     : 0;
 
+  const buildQuestionTimesSeconds = useCallback(() => {
+    const raw: Record<string, number> = {};
+    for (const [id, ms] of Object.entries(questionMsRef.current)) {
+      raw[id] = Math.round(ms / 1000);
+    }
+    return sanitizeQuestionTimes(raw);
+  }, []);
+
+  const flushActiveQuestionElapsed = useCallback(() => {
+    const active = activeQuestionTimerRef.current;
+    if (!active) return;
+    const elapsedMs = Math.max(0, Date.now() - active.startedAtMs);
+    questionMsRef.current[active.questionId] =
+      (questionMsRef.current[active.questionId] ?? 0) + elapsedMs;
+    activeQuestionTimerRef.current = null;
+  }, []);
+
+  const attemptId = attempt?.id;
+  useEffect(() => {
+    if (!attemptId) return;
+    const saved = loadLocalQuestionTimes(attemptId);
+    for (const [id, seconds] of Object.entries(saved)) {
+      if (questionMsRef.current[id] === undefined) {
+        questionMsRef.current[id] = seconds * 1000;
+      }
+    }
+  }, [attemptId]);
+
   const handleSubmit = useCallback(
     async (auto = false) => {
       if (!attempt || submittedRef.current) return;
+      flushActiveQuestionElapsed();
+      const questionTimes = buildQuestionTimesSeconds();
+      saveLocalQuestionTimes(attempt.id, questionTimes);
       submittedRef.current = true;
       setSubmitting(true);
       try {
-        await submit({ data: { attemptId: attempt.id, answers, examMode: attempt.examMode } });
+        await submit({
+          data: { attemptId: attempt.id, answers, examMode: attempt.examMode, questionTimes },
+        });
         if (auto) toast.info("Time is up — your test was submitted.");
         navigate({ to: "/results/$attemptId", params: { attemptId: attempt.id } });
       } catch (error) {
         submittedRef.current = false;
+        const activeQuestion = questions[current]?.id;
+        if (activeQuestion && document.visibilityState !== "hidden") {
+          activeQuestionTimerRef.current = {
+            questionId: activeQuestion,
+            startedAtMs: Date.now(),
+          };
+        }
         toast.error(error instanceof Error ? error.message : "Could not submit the test.");
       } finally {
         setSubmitting(false);
       }
     },
-    [answers, attempt, navigate, submit],
+    [
+      answers,
+      attempt,
+      buildQuestionTimesSeconds,
+      current,
+      flushActiveQuestionElapsed,
+      navigate,
+      questions,
+      submit,
+    ],
   );
 
   useEffect(() => {
@@ -288,6 +344,43 @@ function TestRunner() {
     if (!currentQuestionId) return;
     setVisited((prev) => (prev[currentQuestionId] ? prev : { ...prev, [currentQuestionId]: true }));
   }, [currentQuestionId]);
+
+  useEffect(() => {
+    if (!attemptId || !currentQuestionId || submittedRef.current) return;
+
+    const startSegment = () => {
+      if (submittedRef.current || document.visibilityState === "hidden") return;
+      if (!activeQuestionTimerRef.current) {
+        activeQuestionTimerRef.current = {
+          questionId: currentQuestionId,
+          startedAtMs: Date.now(),
+        };
+      }
+    };
+
+    const pauseAndPersist = () => {
+      flushActiveQuestionElapsed();
+      saveLocalQuestionTimes(attemptId, buildQuestionTimesSeconds());
+    };
+
+    startSegment();
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        pauseAndPersist();
+      } else {
+        startSegment();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", pauseAndPersist);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", pauseAndPersist);
+      pauseAndPersist();
+    };
+  }, [attemptId, buildQuestionTimesSeconds, currentQuestionId, flushActiveQuestionElapsed]);
 
   const { cleanText, figureNotice } = useMemo(
     () => splitFigureNotice(question?.text ?? ""),

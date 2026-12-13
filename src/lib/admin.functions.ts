@@ -1,0 +1,114 @@
+import { createServerFn } from "@tanstack/react-start";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import type { Database } from "@/integrations/supabase/types";
+
+export type ManagedRole = "admin" | "student";
+
+export type ManagedAccount = {
+  id: string;
+  email: string | null;
+  fullName: string | null;
+  role: ManagedRole;
+  createdAt: string;
+  isSelf: boolean;
+};
+
+async function requireAdminContext(supabase: SupabaseClient<Database>, userId: string) {
+  const { data: isAdmin, error } = await supabase.rpc("has_role", {
+    _user_id: userId,
+    _role: "admin",
+  });
+  if (error || !isAdmin) {
+    throw new Error("Only admin accounts can manage account roles.");
+  }
+}
+
+/** Signed-in admin: list registered profiles and their effective role. */
+export const listManagedAccounts = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<{ accounts: ManagedAccount[] }> => {
+    await requireAdminContext(context.supabase, context.userId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const [{ data: profiles, error: profilesErr }, { data: roles, error: rolesErr }] =
+      await Promise.all([
+        supabaseAdmin
+          .from("profiles")
+          .select("id, email, full_name, created_at")
+          .order("created_at", { ascending: false }),
+        supabaseAdmin.from("user_roles").select("user_id, role"),
+      ]);
+
+    if (profilesErr) throw profilesErr;
+    if (rolesErr) throw rolesErr;
+
+    const adminUserIds = new Set<string>();
+    for (const row of roles ?? []) {
+      if (row.role === "admin") adminUserIds.add(row.user_id);
+    }
+
+    return {
+      accounts: (profiles ?? []).map((p) => ({
+        id: p.id,
+        email: p.email,
+        fullName: p.full_name,
+        role: adminUserIds.has(p.id) ? "admin" : "student",
+        createdAt: p.created_at,
+        isSelf: p.id === context.userId,
+      })),
+    };
+  });
+
+const updateRoleSchema = z.object({
+  targetUserId: z.string().uuid(),
+  nextRole: z.enum(["admin", "student"]),
+});
+
+/** Signed-in admin: promote a student to admin or revert an admin back to student. */
+export const updateAccountRole = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => updateRoleSchema.parse(input))
+  .handler(async ({ data, context }): Promise<{ targetUserId: string; role: ManagedRole }> => {
+    await requireAdminContext(context.supabase, context.userId);
+    if (data.targetUserId === context.userId && data.nextRole !== "admin") {
+      throw new Error("You cannot remove your own admin access.");
+    }
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const { data: targetProfile, error: profileErr } = await supabaseAdmin
+      .from("profiles")
+      .select("id")
+      .eq("id", data.targetUserId)
+      .maybeSingle();
+    if (profileErr) throw profileErr;
+    if (!targetProfile) throw new Error("Account not found.");
+
+    if (data.nextRole === "student") {
+      const { data: adminRows, error: adminsErr } = await supabaseAdmin
+        .from("user_roles")
+        .select("user_id")
+        .eq("role", "admin");
+      if (adminsErr) throw adminsErr;
+      const otherAdmins = (adminRows ?? []).filter((r) => r.user_id !== data.targetUserId);
+      if (otherAdmins.length === 0) {
+        throw new Error("Keep at least one admin account active.");
+      }
+    }
+
+    const { error: upsertErr } = await supabaseAdmin
+      .from("user_roles")
+      .upsert({ user_id: data.targetUserId, role: data.nextRole }, { onConflict: "user_id,role" });
+    if (upsertErr) throw upsertErr;
+
+    const { error: cleanupErr } = await supabaseAdmin
+      .from("user_roles")
+      .delete()
+      .eq("user_id", data.targetUserId)
+      .neq("role", data.nextRole);
+    if (cleanupErr) throw cleanupErr;
+
+    return { targetUserId: data.targetUserId, role: data.nextRole };
+  });

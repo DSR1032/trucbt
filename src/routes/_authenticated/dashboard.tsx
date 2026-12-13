@@ -1,13 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Pencil, Trash2 } from "lucide-react";
+import { AlertTriangle, Pencil, Trash2, TrendingUp } from "lucide-react";
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
 import { NegativeMarkingSelect } from "@/components/NegativeMarkingSelect";
 import { SearchInput } from "@/components/SearchInput";
+import { buildStudentAnalytics, countAnsweredQuestions } from "@/lib/analytics";
+import {
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from "@/components/ui/chart";
 import {
   formatScore,
   getNegativeMarkingLabel,
@@ -311,9 +319,14 @@ function AdminDashboard() {
     <div>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <h1 className="font-serif text-3xl tracking-tight">Question papers</h1>
-        <Button asChild>
-          <Link to="/upload">Upload a paper</Link>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button asChild variant="outline">
+            <Link to="/settings">Admin settings</Link>
+          </Button>
+          <Button asChild>
+            <Link to="/upload">Upload a paper</Link>
+          </Button>
+        </div>
       </div>
 
       {schemaMissing0004 ? (
@@ -596,6 +609,8 @@ type StudentAttemptRow = {
   paper_id: string;
   score: number | null;
   total_marks: number | null;
+  correct_count?: number | null;
+  answers?: unknown;
   time_taken_seconds: number | null;
   started_at: string;
   submitted_at: string | null;
@@ -609,6 +624,17 @@ type StudentAttemptRow = {
   } | null;
 };
 
+const TREND_CHART_CONFIG = {
+  scorePct: {
+    label: "Score %",
+    color: "var(--accent)",
+  },
+  accuracyPct: {
+    label: "Accuracy %",
+    color: "var(--primary)",
+  },
+} satisfies ChartConfig;
+
 function StudentDashboard({ userId }: { userId: string }) {
   const [now, setNow] = useState(() => Date.now());
 
@@ -619,7 +645,7 @@ function StudentDashboard({ userId }: { userId: string }) {
       const { data, error } = await supabase
         .from("attempts")
         .select(
-          "id, paper_id, score, total_marks, time_taken_seconds, started_at, submitted_at, exam_mode, negative_marking, papers(title, subject, duration_minutes, published)",
+          "id, paper_id, score, total_marks, correct_count, answers, time_taken_seconds, started_at, submitted_at, exam_mode, negative_marking, papers(title, subject, duration_minutes, published)",
         )
         .eq("user_id", userId)
         .order("started_at", { ascending: false });
@@ -627,7 +653,7 @@ function StudentDashboard({ userId }: { userId: string }) {
         const { data: fallback, error: fallbackError } = await supabase
           .from("attempts")
           .select(
-            "id, paper_id, score, total_marks, time_taken_seconds, started_at, submitted_at, papers(title, subject, duration_minutes, published)",
+            "id, paper_id, score, total_marks, correct_count, answers, time_taken_seconds, started_at, submitted_at, papers(title, subject, duration_minutes, published)",
           )
           .eq("user_id", userId)
           .order("started_at", { ascending: false });
@@ -690,8 +716,22 @@ function StudentDashboard({ userId }: { userId: string }) {
     [attempts],
   );
 
-  const totalTimeSeconds = useMemo(
-    () => completedAttempts.reduce((sum, a) => sum + (a.time_taken_seconds ?? 0), 0),
+  const analytics = useMemo(
+    () =>
+      buildStudentAnalytics(
+        completedAttempts.map((a) => ({
+          id: a.id,
+          paperTitle: a.papers?.title ?? "Paper",
+          subject: a.papers?.subject ?? null,
+          score: a.score ?? 0,
+          totalMarks: a.total_marks ?? 0,
+          correctCount: a.correct_count ?? 0,
+          answeredCount: countAnsweredQuestions(a.answers),
+          timeTakenSeconds: a.time_taken_seconds ?? 0,
+          submittedAt: a.submitted_at ?? a.started_at,
+          examMode: normalizeExamMode(a.exam_mode),
+        })),
+      ),
     [completedAttempts],
   );
   const latestAttempt = completedAttempts[0];
@@ -744,29 +784,149 @@ function StudentDashboard({ userId }: { userId: string }) {
       ) : null}
 
       {completedAttempts.length > 0 ? (
-        <section className="grid gap-4 sm:grid-cols-3">
-          <div className="panel min-w-0 p-5">
-            <p className="label-eyebrow">Tests completed</p>
-            <p className="mt-2 font-mono text-3xl font-semibold tabular-nums">
-              {completedAttempts.length}
-            </p>
-          </div>
-          <div className="panel min-w-0 p-5">
-            <p className="label-eyebrow">Latest score</p>
-            <p className="mt-2 font-mono text-3xl font-semibold tabular-nums">
-              {formatScore(latestAttempt?.score ?? 0)}
-              <span className="text-base text-muted-foreground">
-                /{formatScore(latestAttempt?.total_marks ?? 0)}
-              </span>
-            </p>
-          </div>
-          <div className="panel min-w-0 p-5">
-            <p className="label-eyebrow">Total practice time</p>
-            <p className="mt-2 font-mono text-3xl font-semibold tabular-nums">
-              {formatDuration(totalTimeSeconds)}
-            </p>
-          </div>
-        </section>
+        <div className="space-y-4">
+          <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="panel min-w-0 p-5">
+              <p className="label-eyebrow">Tests completed</p>
+              <p className="mt-2 font-mono text-3xl font-semibold tabular-nums">
+                {analytics.testsCompleted}
+              </p>
+              <p className="mt-2 font-mono text-[11px] text-muted-foreground">
+                {analytics.examCount} exam · {analytics.practiceCount} practice
+              </p>
+            </div>
+            <div className="panel min-w-0 p-5">
+              <p className="label-eyebrow">Average score</p>
+              <p className="mt-2 font-mono text-3xl font-semibold tabular-nums">
+                {analytics.averageScorePct}
+                <span className="text-base text-muted-foreground">%</span>
+              </p>
+              <p className="mt-2 font-mono text-[11px] text-muted-foreground">
+                Best {analytics.bestScorePct}% · Latest {formatScore(latestAttempt?.score ?? 0)}/
+                {formatScore(latestAttempt?.total_marks ?? 0)}
+              </p>
+            </div>
+            <div className="panel min-w-0 p-5">
+              <p className="label-eyebrow">Overall accuracy</p>
+              <p className="mt-2 font-mono text-3xl font-semibold tabular-nums">
+                {analytics.overallAccuracyPct}
+                <span className="text-base text-muted-foreground">%</span>
+              </p>
+              <p className="mt-2 font-mono text-[11px] text-muted-foreground">
+                {analytics.totalCorrect}/{analytics.totalAnswered} answered right
+              </p>
+            </div>
+            <div className="panel min-w-0 p-5">
+              <p className="label-eyebrow">Study time</p>
+              <p className="mt-2 font-mono text-3xl font-semibold tabular-nums">
+                {formatDuration(analytics.totalTimeSeconds)}
+              </p>
+              <p className="mt-2 font-mono text-[11px] text-muted-foreground">
+                {analytics.avgSecondsPerAnswered !== null
+                  ? `Avg ${formatDuration(analytics.avgSecondsPerAnswered)} / answered Q`
+                  : "Per-question speed tracked"}
+              </p>
+            </div>
+          </section>
+
+          <section className="panel min-w-0 p-5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="label-eyebrow flex items-center gap-1.5">
+                  <TrendingUp className="size-3.5 text-accent" aria-hidden="true" />
+                  Performance analytics
+                </p>
+                <h2 className="mt-1 font-serif text-xl tracking-tight">
+                  Score &amp; accuracy trend
+                </h2>
+              </div>
+              <div className="flex items-center gap-4 font-mono text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-2 rounded-full bg-accent" aria-hidden="true" />
+                  Score %
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="size-2 rounded-full bg-primary" aria-hidden="true" />
+                  Accuracy %
+                </span>
+              </div>
+            </div>
+
+            {analytics.trend.length === 1 ? (
+              <div className="mt-4">
+                <ChartContainer config={TREND_CHART_CONFIG} className="h-44 w-full">
+                  <BarChart
+                    data={analytics.trend}
+                    margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
+                  >
+                    <CartesianGrid vertical={false} />
+                    <XAxis dataKey="paperTitle" tickLine={false} axisLine={false} />
+                    <YAxis domain={[0, 100]} tickLine={false} axisLine={false} unit="%" />
+                    <ChartTooltip content={<ChartTooltipContent />} />
+                    <Bar dataKey="scorePct" fill="var(--color-scorePct)" radius={[4, 4, 0, 0]} />
+                    <Bar
+                      dataKey="accuracyPct"
+                      fill="var(--color-accuracyPct)"
+                      radius={[4, 4, 0, 0]}
+                    />
+                  </BarChart>
+                </ChartContainer>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Baseline recorded — complete one more test to plot your longitudinal progress
+                  curve.
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4">
+                <ChartContainer config={TREND_CHART_CONFIG} className="h-56 w-full">
+                  <AreaChart
+                    data={analytics.trend}
+                    margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
+                  >
+                    <defs>
+                      <linearGradient id="scoreFillGradient" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="var(--color-scorePct)" stopOpacity={0.25} />
+                        <stop offset="95%" stopColor="var(--color-scorePct)" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid vertical={false} />
+                    <XAxis dataKey="attemptLabel" tickLine={false} axisLine={false} />
+                    <YAxis domain={[0, 100]} tickLine={false} axisLine={false} unit="%" />
+                    <ChartTooltip
+                      content={
+                        <ChartTooltipContent
+                          labelFormatter={(_label, payload) => {
+                            const point = payload?.[0]?.payload as
+                              { paperTitle?: string; shortDate?: string } | undefined;
+                            if (!point?.paperTitle) return String(_label ?? "");
+                            return point.shortDate
+                              ? `${point.paperTitle} · ${point.shortDate}`
+                              : point.paperTitle;
+                          }}
+                        />
+                      }
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="scorePct"
+                      stroke="var(--color-scorePct)"
+                      strokeWidth={2}
+                      fill="url(#scoreFillGradient)"
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="accuracyPct"
+                      stroke="var(--color-accuracyPct)"
+                      strokeWidth={1.75}
+                      strokeDasharray="4 4"
+                      fill="transparent"
+                    />
+                  </AreaChart>
+                </ChartContainer>
+              </div>
+            )}
+          </section>
+        </div>
       ) : null}
 
       <section>
@@ -795,6 +955,22 @@ function StudentDashboard({ userId }: { userId: string }) {
               const submittedLabel = attempt.submitted_at
                 ? formatCreatedDate(attempt.submitted_at)
                 : "";
+              const totalMarks = attempt.total_marks ?? 0;
+              const scorePct =
+                totalMarks > 0
+                  ? Math.max(
+                      0,
+                      Math.min(100, Math.round(((attempt.score ?? 0) / totalMarks) * 100)),
+                    )
+                  : null;
+              const answeredCount = countAnsweredQuestions(attempt.answers);
+              const accuracyPct =
+                answeredCount > 0 && typeof attempt.correct_count === "number"
+                  ? Math.max(
+                      0,
+                      Math.min(100, Math.round((attempt.correct_count / answeredCount) * 100)),
+                    )
+                  : null;
               return (
                 <Link
                   key={attempt.id}
@@ -819,10 +995,16 @@ function StudentDashboard({ userId }: { userId: string }) {
                       {submittedLabel ? ` · ${submittedLabel}` : ""}
                     </p>
                   </div>
-                  <span className="flex items-center gap-5 font-mono text-sm tabular-nums">
+                  <span className="flex flex-wrap items-center gap-4 font-mono text-sm tabular-nums">
                     <span>
-                      {formatScore(attempt.score ?? 0)}/{formatScore(attempt.total_marks ?? 0)}
+                      {formatScore(attempt.score ?? 0)}/{formatScore(totalMarks)}
+                      {scorePct !== null ? (
+                        <span className="ml-1.5 text-xs text-muted-foreground">({scorePct}%)</span>
+                      ) : null}
                     </span>
+                    {accuracyPct !== null ? (
+                      <span className="text-xs text-muted-foreground">{accuracyPct}% acc</span>
+                    ) : null}
                     <span className="text-muted-foreground">
                       {formatDuration(attempt.time_taken_seconds ?? 0)}
                     </span>

@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { sanitizeQuestionTimes } from "@/lib/analytics";
 import {
   gradeQuestions,
   isIntegerColumnError,
@@ -62,6 +63,7 @@ export type ReviewQuestionItem = {
   earnedMarks: number;
   outcome: QuestionOutcome;
   source_page: number | null;
+  timeSpentSeconds: number | null;
 };
 
 export type AttemptReviewPayload = {
@@ -396,6 +398,7 @@ export const submitAttempt = createServerFn({ method: "POST" })
         attemptId: z.string().uuid(),
         answers: z.record(z.string(), z.number().int()),
         examMode: z.enum(["exam", "practice"]).optional(),
+        questionTimes: z.record(z.string(), z.number()).optional(),
       })
       .parse(input),
   )
@@ -473,33 +476,59 @@ export const submitAttempt = createServerFn({ method: "POST" })
       0,
       Math.round((submittedAt.getTime() - new Date(attempt.started_at).getTime()) / 1000),
     );
+    const sanitizedQuestionTimes = sanitizeQuestionTimes(data.questionTimes);
+
+    const fields0004 = {
+      answers: data.answers,
+      submitted_at: submittedAt.toISOString(),
+      score: breakdown.netScore,
+      total_marks: breakdown.totalMarks,
+      correct_count: breakdown.correctCount,
+      time_taken_seconds: timeTaken,
+      exam_mode: effectiveExamMode,
+      negative_marking: effectiveNegativeMarking,
+    };
+
+    const fields0000 = {
+      answers: data.answers,
+      submitted_at: submittedAt.toISOString(),
+      score: Math.round(breakdown.netScore),
+      total_marks: Math.round(breakdown.totalMarks),
+      correct_count: breakdown.correctCount,
+      time_taken_seconds: timeTaken,
+    };
 
     const { error: updateError } = await supabaseAdmin
       .from("attempts")
       .update({
-        answers: data.answers,
-        submitted_at: submittedAt.toISOString(),
-        score: breakdown.netScore,
-        total_marks: breakdown.totalMarks,
-        correct_count: breakdown.correctCount,
-        time_taken_seconds: timeTaken,
-        exam_mode: effectiveExamMode,
-        negative_marking: effectiveNegativeMarking,
+        ...fields0004,
+        question_times: sanitizedQuestionTimes,
       })
       .eq("id", attempt.id);
 
     if (updateError) {
-      if (isMissingColumnError(updateError) || isIntegerColumnError(updateError)) {
+      if (isMissingColumnError(updateError)) {
+        // Retry without 0005 question_times while preserving 0004 mode/negative-marking columns.
+        const { error: error0004 } = await supabaseAdmin
+          .from("attempts")
+          .update(fields0004)
+          .eq("id", attempt.id);
+
+        if (error0004) {
+          if (isMissingColumnError(error0004) || isIntegerColumnError(error0004)) {
+            const { error: fallbackUpdateError } = await supabaseAdmin
+              .from("attempts")
+              .update(fields0000)
+              .eq("id", attempt.id);
+            if (fallbackUpdateError) throw fallbackUpdateError;
+          } else {
+            throw error0004;
+          }
+        }
+      } else if (isIntegerColumnError(updateError)) {
         const { error: fallbackUpdateError } = await supabaseAdmin
           .from("attempts")
-          .update({
-            answers: data.answers,
-            submitted_at: submittedAt.toISOString(),
-            score: Math.round(breakdown.netScore),
-            total_marks: Math.round(breakdown.totalMarks),
-            correct_count: breakdown.correctCount,
-            time_taken_seconds: timeTaken,
-          })
+          .update(fields0000)
           .eq("id", attempt.id);
         if (fallbackUpdateError) throw fallbackUpdateError;
       } else {
@@ -527,24 +556,39 @@ export const getAttemptReview = createServerFn({ method: "POST" })
       time_taken_seconds: number | null;
       exam_mode?: string | null;
       negative_marking?: string | null;
+      question_times?: unknown;
     } | null = null;
 
     const { data: fullAttempt, error: attemptError } = await supabaseAdmin
       .from("attempts")
       .select(
-        "id, user_id, paper_id, started_at, submitted_at, answers, time_taken_seconds, exam_mode, negative_marking",
+        "id, user_id, paper_id, started_at, submitted_at, answers, time_taken_seconds, exam_mode, negative_marking, question_times",
       )
       .eq("id", data.attemptId)
       .maybeSingle();
 
     if (attemptError && isMissingColumnError(attemptError)) {
-      const { data: fallbackAttempt, error: fallbackError } = await supabaseAdmin
+      const { data: attempt0004, error: error0004 } = await supabaseAdmin
         .from("attempts")
-        .select("id, user_id, paper_id, started_at, submitted_at, answers, time_taken_seconds")
+        .select(
+          "id, user_id, paper_id, started_at, submitted_at, answers, time_taken_seconds, exam_mode, negative_marking",
+        )
         .eq("id", data.attemptId)
         .maybeSingle();
-      if (fallbackError) throw fallbackError;
-      attempt = fallbackAttempt;
+
+      if (error0004 && isMissingColumnError(error0004)) {
+        const { data: fallbackAttempt, error: fallbackError } = await supabaseAdmin
+          .from("attempts")
+          .select("id, user_id, paper_id, started_at, submitted_at, answers, time_taken_seconds")
+          .eq("id", data.attemptId)
+          .maybeSingle();
+        if (fallbackError) throw fallbackError;
+        attempt = fallbackAttempt;
+      } else if (error0004) {
+        throw error0004;
+      } else {
+        attempt = attempt0004;
+      }
     } else if (attemptError) {
       throw attemptError;
     } else {
@@ -624,6 +668,7 @@ export const getAttemptReview = createServerFn({ method: "POST" })
       source_page: q.source_page,
     }));
 
+    const questionTimes = sanitizeQuestionTimes(attempt.question_times);
     const { resultsByQuestionId, ...summary } = gradeQuestions({
       questions,
       answers,
@@ -644,6 +689,7 @@ export const getAttemptReview = createServerFn({ method: "POST" })
         earnedMarks: graded?.earnedMarks ?? 0,
         outcome: graded?.outcome ?? "unanswered",
         source_page: q.source_page,
+        timeSpentSeconds: questionTimes[q.id] ?? null,
       };
     });
 

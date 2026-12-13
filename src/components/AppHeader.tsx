@@ -1,6 +1,14 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Home, LayoutDashboard, LibraryBig, LogOut, Zap } from "lucide-react";
+import {
+  ChevronDown,
+  Home,
+  LayoutDashboard,
+  LibraryBig,
+  LogOut,
+  Settings,
+  Zap,
+} from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import {
@@ -122,6 +130,17 @@ export function AppHeader({
                     </Link>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator className="sm:hidden" />
+                </>
+              ) : null}
+              {role === "admin" && pathname !== "/settings" ? (
+                <>
+                  <DropdownMenuItem asChild>
+                    <Link to="/settings">
+                      <Settings aria-hidden="true" />
+                      Admin settings
+                    </Link>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                 </>
               ) : null}
               <DropdownMenuItem onSelect={() => void handleSignOut()}>

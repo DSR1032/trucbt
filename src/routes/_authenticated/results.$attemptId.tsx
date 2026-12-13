@@ -1,13 +1,14 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Check, X } from "lucide-react";
+import { Check, Clock, X } from "lucide-react";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
 import { MathText } from "@/components/MathText";
 import { PageViewer } from "@/components/PageViewer";
 import { Button } from "@/components/ui/button";
+import { loadLocalQuestionTimes, summarizeAttemptQuestionTimings } from "@/lib/analytics";
 import { getAttemptReview } from "@/lib/exam.functions";
 import { formatDuration, OPTION_LETTERS, splitFigureNotice } from "@/lib/format";
 import { formatScore, getNegativeMarkingLabel, type QuestionOutcome } from "@/lib/scoring";
@@ -40,6 +41,11 @@ function ResultsPage() {
   const loadReview = useServerFn(getAttemptReview);
   const [filter, setFilter] = useState<OutcomeFilter>("all");
   const [viewerPage, setViewerPage] = useState<number | null | undefined>(undefined);
+  const [localTimes, setLocalTimes] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    setLocalTimes(loadLocalQuestionTimes(attemptId));
+  }, [attemptId]);
 
   const {
     data: review,
@@ -50,11 +56,24 @@ function ResultsPage() {
     queryFn: () => loadReview({ data: { attemptId } }),
   });
 
+  const itemsWithTiming = useMemo(
+    () =>
+      (review?.items ?? []).map((item) => ({
+        ...item,
+        timeSpentSeconds: item.timeSpentSeconds ?? localTimes[item.id] ?? null,
+      })),
+    [localTimes, review?.items],
+  );
+
   const filteredItems = useMemo(() => {
-    const items = review?.items ?? [];
-    if (filter === "all") return items;
-    return items.filter((item) => item.outcome === filter);
-  }, [filter, review?.items]);
+    if (filter === "all") return itemsWithTiming;
+    return itemsWithTiming.filter((item) => item.outcome === filter);
+  }, [filter, itemsWithTiming]);
+
+  const timingSummary = useMemo(
+    () => summarizeAttemptQuestionTimings(itemsWithTiming),
+    [itemsWithTiming],
+  );
 
   const summary = review?.summary;
   const attempt = review?.attempt;
@@ -136,6 +155,14 @@ function ResultsPage() {
                     ? "Untimed practice"
                     : `of ${paper.durationMinutes}:00 allotted`}
                 </p>
+                {timingSummary.trackedCount > 0 ? (
+                  <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">
+                    Avg {formatDuration(timingSummary.avgSeconds)} / Q
+                    {timingSummary.slowest
+                      ? ` · Slowest Q${timingSummary.slowest.position} (${formatDuration(timingSummary.slowest.seconds)})`
+                      : ""}
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -212,13 +239,19 @@ function ResultsPage() {
                     return (
                       <article key={item.id} className="panel min-w-0 p-4 sm:p-5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono text-xs text-muted-foreground">
                               Q{item.position}
                             </span>
                             <span className="font-mono text-[11px] text-muted-foreground">
                               · {item.marks} mark{item.marks > 1 ? "s" : ""}
                             </span>
+                            {item.timeSpentSeconds !== null && item.timeSpentSeconds > 0 ? (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary/50 px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                                <Clock className="size-3" aria-hidden="true" />
+                                {formatDuration(item.timeSpentSeconds)}
+                              </span>
+                            ) : null}
                           </div>
                           <span
                             className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${badge.cls}`}
