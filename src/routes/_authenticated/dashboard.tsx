@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Pencil, Trash2 } from "lucide-react";
+import { AlertTriangle, BookOpen, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
@@ -12,7 +12,9 @@ import {
   formatScore,
   getNegativeMarkingLabel,
   isMissingColumnError,
+  normalizeExamMode,
   normalizeNegativeMarking,
+  type ExamMode,
   type NegativeMarkingMode,
 } from "@/lib/scoring";
 import {
@@ -42,9 +44,12 @@ export const Route = createFileRoute("/_authenticated/dashboard")({
   head: () => ({
     meta: [
       { title: "Dashboard — TruCBT" },
-      { name: "description", content: "Manage question papers or sit a timed test." },
+      { name: "description", content: "Manage question papers or track your test activity." },
       { property: "og:title", content: "Dashboard — TruCBT" },
-      { property: "og:description", content: "Manage question papers or sit a timed test." },
+      {
+        property: "og:description",
+        content: "Manage question papers or track your test activity.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -589,98 +594,272 @@ function AdminDashboard() {
   );
 }
 
-function StudentDashboard({ userId }: { userId: string }) {
-  const { data: papers } = useQuery({
-    queryKey: ["published-papers"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("papers")
-        .select("id, title, subject, duration_minutes")
-        .eq("published", true)
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      return data;
-    },
-  });
+type StudentAttemptRow = {
+  id: string;
+  paper_id: string;
+  score: number | null;
+  total_marks: number | null;
+  time_taken_seconds: number | null;
+  started_at: string;
+  submitted_at: string | null;
+  exam_mode?: string | null;
+  negative_marking?: string | null;
+  papers: {
+    title: string;
+    subject: string | null;
+    duration_minutes: number;
+    published: boolean;
+  } | null;
+};
 
-  const { data: attempts } = useQuery({
+function StudentDashboard({ userId }: { userId: string }) {
+  const [now, setNow] = useState(() => Date.now());
+
+  const { data: attempts = [], isLoading } = useQuery({
     queryKey: ["my-attempts", userId],
     enabled: Boolean(userId),
     queryFn: async () => {
       const { data, error } = await supabase
         .from("attempts")
-        .select("id, paper_id, score, total_marks, time_taken_seconds, submitted_at, papers(title)")
+        .select(
+          "id, paper_id, score, total_marks, time_taken_seconds, started_at, submitted_at, exam_mode, negative_marking, papers(title, subject, duration_minutes, published)",
+        )
         .eq("user_id", userId)
-        .not("submitted_at", "is", null)
-        .order("submitted_at", { ascending: false });
+        .order("started_at", { ascending: false });
+      if (error && isMissingColumnError(error)) {
+        const { data: fallback, error: fallbackError } = await supabase
+          .from("attempts")
+          .select(
+            "id, paper_id, score, total_marks, time_taken_seconds, started_at, submitted_at, papers(title, subject, duration_minutes, published)",
+          )
+          .eq("user_id", userId)
+          .order("started_at", { ascending: false });
+        if (fallbackError) throw fallbackError;
+        return (fallback ?? []) as unknown as StudentAttemptRow[];
+      }
       if (error) throw error;
-      return data;
+      return (data ?? []) as unknown as StudentAttemptRow[];
     },
   });
 
+  const activeAttempts = useMemo(() => {
+    const seenPapers = new Set<string>();
+    const list: Array<{
+      attempt: StudentAttemptRow;
+      mode: ExamMode;
+      remainingSeconds: number | null;
+    }> = [];
+    for (const attempt of attempts) {
+      if (attempt.submitted_at !== null || !attempt.papers?.published) continue;
+      if (seenPapers.has(attempt.paper_id)) continue;
+      seenPapers.add(attempt.paper_id);
+
+      const mode = normalizeExamMode(attempt.exam_mode);
+      if (mode === "practice") {
+        list.push({ attempt, mode, remainingSeconds: null });
+        continue;
+      }
+      const deadline =
+        new Date(attempt.started_at).getTime() + attempt.papers.duration_minutes * 60_000;
+      if (deadline <= now) continue;
+      list.push({
+        attempt,
+        mode,
+        remainingSeconds: Math.max(0, Math.floor((deadline - now) / 1000)),
+      });
+    }
+    return list;
+  }, [attempts, now]);
+
+  const hasTimedActive = useMemo(
+    () => activeAttempts.some((item) => item.mode === "exam"),
+    [activeAttempts],
+  );
+
+  useEffect(() => {
+    if (!hasTimedActive) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasTimedActive]);
+
+  const completedAttempts = useMemo(
+    () =>
+      attempts
+        .filter((a) => a.submitted_at !== null)
+        .sort(
+          (a, b) =>
+            new Date(b.submitted_at ?? 0).getTime() - new Date(a.submitted_at ?? 0).getTime(),
+        ),
+    [attempts],
+  );
+
+  const totalTimeSeconds = useMemo(
+    () => completedAttempts.reduce((sum, a) => sum + (a.time_taken_seconds ?? 0), 0),
+    [completedAttempts],
+  );
+  const latestAttempt = completedAttempts[0];
+
   return (
-    <div className="space-y-12">
-      <section>
-        <p className="label-eyebrow">Student mode</p>
-        <h1 className="mt-2 font-serif text-3xl tracking-tight">Available tests</h1>
-        <div className="mt-6 grid gap-4 md:grid-cols-2">
-          {(papers ?? []).length === 0 ? (
-            <div className="panel p-8 text-sm text-muted-foreground">
-              No tests have been published yet.
-            </div>
-          ) : null}
-          {(papers ?? []).map((paper) => (
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="label-eyebrow">Student mode</p>
+          <h1 className="mt-2 font-serif text-3xl tracking-tight">Your activity</h1>
+        </div>
+        <Button asChild>
+          <Link to="/library">
+            <BookOpen aria-hidden="true" />
+            Browse library
+          </Link>
+        </Button>
+      </div>
+
+      {activeAttempts.length > 0 ? (
+        <section className="space-y-3">
+          <p className="label-eyebrow">Continue where you left off</p>
+          {activeAttempts.map(({ attempt, mode, remainingSeconds }) => (
             <div
-              key={paper.id}
+              key={attempt.id}
               className="panel flex flex-wrap items-center justify-between gap-4 p-5"
             >
               <div className="min-w-0">
-                <h2 className="font-medium tracking-tight">{paper.title}</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-medium tracking-tight">
+                    {attempt.papers?.title ?? "Untitled paper"}
+                  </h2>
+                  <span className="rounded-full bg-warning-soft px-2.5 py-0.5 font-mono text-[11px] font-medium text-warning">
+                    {mode === "practice"
+                      ? "Practice in progress"
+                      : `In progress · ${formatDuration(remainingSeconds ?? 0)} left`}
+                  </span>
+                </div>
                 <p className="mt-1 font-mono text-xs text-muted-foreground">
-                  {paper.subject ?? "General"} · {paper.duration_minutes} min
+                  {attempt.papers?.subject ?? "General"} ·{" "}
+                  {mode === "practice"
+                    ? "Untimed practice"
+                    : `${attempt.papers?.duration_minutes ?? 0} min timed`}
                 </p>
               </div>
               <Button asChild size="sm">
-                <Link to="/test/$paperId" params={{ paperId: paper.id }}>
-                  Start
+                <Link
+                  to="/test/$paperId"
+                  params={{ paperId: attempt.paper_id }}
+                  search={mode === "practice" ? { mode: "practice" } : {}}
+                >
+                  Resume test
                 </Link>
               </Button>
             </div>
           ))}
-        </div>
-      </section>
+        </section>
+      ) : null}
+
+      {completedAttempts.length > 0 ? (
+        <section className="grid gap-4 sm:grid-cols-3">
+          <div className="panel min-w-0 p-5">
+            <p className="label-eyebrow">Tests completed</p>
+            <p className="mt-2 font-mono text-3xl font-semibold tabular-nums">
+              {completedAttempts.length}
+            </p>
+          </div>
+          <div className="panel min-w-0 p-5">
+            <p className="label-eyebrow">Latest score</p>
+            <p className="mt-2 font-mono text-3xl font-semibold tabular-nums">
+              {formatScore(latestAttempt?.score ?? 0)}
+              <span className="text-base text-muted-foreground">
+                /{formatScore(latestAttempt?.total_marks ?? 0)}
+              </span>
+            </p>
+          </div>
+          <div className="panel min-w-0 p-5">
+            <p className="label-eyebrow">Total practice time</p>
+            <p className="mt-2 font-mono text-3xl font-semibold tabular-nums">
+              {formatDuration(totalTimeSeconds)}
+            </p>
+          </div>
+        </section>
+      ) : null}
 
       <section>
         <p className="label-eyebrow">History</p>
         <h2 className="mt-2 font-serif text-2xl tracking-tight">Past results</h2>
         <div className="mt-5 space-y-3">
-          {(attempts ?? []).length === 0 ? (
-            <div className="panel p-6 text-sm text-muted-foreground">
-              No completed attempts yet.
+          {isLoading ? (
+            <div className="panel p-6 text-sm text-muted-foreground">Loading your activity…</div>
+          ) : completedAttempts.length === 0 ? (
+            <div className="panel flex flex-wrap items-center justify-between gap-4 p-6">
+              <div>
+                <p className="text-sm font-medium">No completed attempts yet.</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Open the Library to pick a paper, review instructions, and start a timed exam or
+                  untimed practice session.
+                </p>
+              </div>
+              <Button asChild size="sm" variant="outline">
+                <Link to="/library">Browse exam catalogue</Link>
+              </Button>
             </div>
-          ) : null}
-          {(attempts ?? []).map((attempt) => (
-            <Link
-              key={attempt.id}
-              to="/results/$attemptId"
-              params={{ attemptId: attempt.id }}
-              className="panel flex flex-wrap items-center justify-between gap-4 p-5 transition-colors hover:bg-secondary"
-            >
-              <span className="min-w-0 font-medium tracking-tight">
-                {(attempt.papers as { title: string } | null)?.title ?? "Paper"}
-              </span>
-              <span className="flex items-center gap-5 font-mono text-sm tabular-nums">
-                <span>
-                  {formatScore(attempt.score ?? 0)}/{formatScore(attempt.total_marks ?? 0)}
-                </span>
-                <span className="text-muted-foreground">
-                  {formatDuration(attempt.time_taken_seconds ?? 0)}
-                </span>
-              </span>
-            </Link>
-          ))}
+          ) : (
+            completedAttempts.map((attempt) => {
+              const mode = normalizeExamMode(attempt.exam_mode);
+              const neg = normalizeNegativeMarking(attempt.negative_marking);
+              const submittedLabel = attempt.submitted_at
+                ? formatCreatedDate(attempt.submitted_at)
+                : "";
+              return (
+                <Link
+                  key={attempt.id}
+                  to="/results/$attemptId"
+                  params={{ attemptId: attempt.id }}
+                  className="panel flex flex-wrap items-center justify-between gap-4 p-5 transition-colors hover:bg-secondary"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium tracking-tight">
+                        {attempt.papers?.title ?? "Paper"}
+                      </span>
+                      <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                        {mode === "practice" ? "Practice" : "Exam"}
+                      </span>
+                    </div>
+                    <p className="mt-1 font-mono text-xs text-muted-foreground">
+                      {attempt.papers?.subject ?? "General"}
+                      {mode === "exam" && neg !== "none"
+                        ? ` · ${getNegativeMarkingLabel(neg, true)}`
+                        : ""}
+                      {submittedLabel ? ` · ${submittedLabel}` : ""}
+                    </p>
+                  </div>
+                  <span className="flex items-center gap-5 font-mono text-sm tabular-nums">
+                    <span>
+                      {formatScore(attempt.score ?? 0)}/{formatScore(attempt.total_marks ?? 0)}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {formatDuration(attempt.time_taken_seconds ?? 0)}
+                    </span>
+                    <span className="text-xs text-accent">Review →</span>
+                  </span>
+                </Link>
+              );
+            })
+          )}
         </div>
       </section>
+
+      {completedAttempts.length > 0 ? (
+        <section className="panel flex flex-wrap items-center justify-between gap-4 bg-secondary/30 p-5">
+          <div className="min-w-0">
+            <p className="text-sm font-medium">Ready for another paper?</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Browse our exam catalogue in the Library to search papers and launch Timed exam or
+              Practice mode.
+            </p>
+          </div>
+          <Button asChild size="sm" variant="outline">
+            <Link to="/library">Browse exam catalogue</Link>
+          </Button>
+        </section>
+      ) : null}
     </div>
   );
 }
