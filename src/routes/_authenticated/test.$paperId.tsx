@@ -9,6 +9,7 @@ import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
 import { MathText } from "@/components/MathText";
 import { PageViewer } from "@/components/PageViewer";
+import { QuestionPalette } from "@/components/QuestionPalette";
 import { ScientificCalculator } from "@/components/ScientificCalculator";
 import {
   AlertDialog,
@@ -403,7 +404,7 @@ function TestRunner() {
   return (
     <div className="min-h-screen bg-background">
       <AppHeader role={role} email={user?.email} />
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-5 sm:py-8">
+      <main className="mx-auto max-w-6xl px-4 pt-6 pb-24 sm:px-5 sm:pt-8 lg:py-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
             <p className="label-eyebrow">
@@ -590,66 +591,19 @@ function TestRunner() {
               </div>
             </div>
 
-            <aside className="panel h-fit min-w-0 p-4 lg:sticky lg:top-20">
-              <div className="flex items-center justify-between">
-                <span className="label-eyebrow">Palette</span>
-                <span className="font-mono text-xs tabular-nums">
-                  {answeredCount}/{questions.length}
-                </span>
-              </div>
-              <div className="mt-3 grid grid-cols-5 gap-2">
-                {questions.map((q, index) => {
-                  const isCurrent = index === current;
-                  const isAnswered = answers[q.id] !== undefined;
-                  const isMarked = marked[q.id];
-                  const className = isCurrent
-                    ? "bg-primary text-primary-foreground"
-                    : isMarked
-                      ? "bg-warning text-warning-foreground"
-                      : isAnswered
-                        ? "bg-accent text-accent-foreground"
-                        : "border border-border text-muted-foreground";
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      onClick={() => setCurrent(index)}
-                      className={`relative grid aspect-square place-items-center rounded-md font-mono text-xs ${className}`}
-                    >
-                      {index + 1}
-                      {isMarked && isAnswered && !isCurrent ? (
-                        <span
-                          className="absolute right-1 top-1 size-1.5 rounded-full bg-accent"
-                          aria-hidden="true"
-                        />
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-4 space-y-1.5 border-t border-border pt-4 text-[11px] text-muted-foreground">
-                <div className="flex items-center gap-2">
-                  <span className="size-3 rounded-sm bg-accent" /> Answered ({answeredCount})
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="size-3 rounded-sm bg-warning" /> Marked ({markedCount})
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="size-3 rounded-sm border border-border" /> Unvisited (
-                  {unvisitedCount})
-                </div>
-              </div>
-
-              <Button
-                variant="destructive"
-                className="mt-5 w-full"
-                disabled={submitting || !attempt}
-                onClick={() => setSubmitOpen(true)}
-              >
-                {submitting ? "Submitting…" : "Submit exam"}
-              </Button>
-            </aside>
+            <QuestionPalette
+              questions={questions}
+              current={current}
+              answers={answers}
+              marked={marked}
+              answeredCount={answeredCount}
+              markedCount={markedCount}
+              unvisitedCount={unvisitedCount}
+              onSelectQuestion={setCurrent}
+              onSubmitClick={() => setSubmitOpen(true)}
+              submitLabel={submitting ? "Submitting…" : "Submit exam"}
+              submitDisabled={submitting || !attempt}
+            />
           </div>
         )}
       </main>
