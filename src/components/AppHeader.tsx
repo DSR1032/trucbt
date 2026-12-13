@@ -1,6 +1,6 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, LayoutDashboard, LibraryBig, LogOut, Zap } from "lucide-react";
+import { ChevronDown, Home, LayoutDashboard, LibraryBig, LogOut, Zap } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +21,7 @@ export function AppHeader({
   email?: string | null | undefined;
 }) {
   const pathname = useLocation({ select: (location) => location.pathname });
+  const onDashboard = pathname === "/dashboard";
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -34,9 +35,13 @@ export function AppHeader({
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur">
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:px-5">
-        <Link to="/dashboard" className="flex min-w-0 shrink-0 items-center gap-2 sm:gap-3">
+        <Link
+          to={onDashboard ? "/" : "/dashboard"}
+          aria-label={onDashboard ? "Go to TruCBT home page" : "Go to TruCBT dashboard"}
+          className="flex min-w-0 shrink-0 items-center gap-2 sm:gap-3"
+        >
           <span className="grid size-7 shrink-0 place-items-center rounded-md bg-primary font-mono text-xs font-semibold text-primary-foreground sm:size-8">
-            TC
+            {onDashboard ? <Home className="size-4" aria-hidden="true" /> : "TC"}
           </span>
           <span className="min-w-0 leading-none">
             <span className="block whitespace-nowrap text-sm font-semibold tracking-tight">
