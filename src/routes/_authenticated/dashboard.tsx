@@ -319,14 +319,9 @@ function AdminDashboard() {
     <div>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <h1 className="font-serif text-3xl tracking-tight">Question papers</h1>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button asChild variant="outline">
-            <Link to="/settings">Admin settings</Link>
-          </Button>
-          <Button asChild>
-            <Link to="/upload">Upload a paper</Link>
-          </Button>
-        </div>
+        <Button asChild>
+          <Link to="/upload">Upload a paper</Link>
+        </Button>
       </div>
 
       {schemaMissing0004 ? (
