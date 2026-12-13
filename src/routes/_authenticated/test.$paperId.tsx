@@ -180,6 +180,11 @@ function TestRunner() {
           toast.error(fallbackErr.message);
           return;
         }
+        if (requestedMode === "practice") {
+          toast.info(
+            "Live DB is missing exam_mode (migration 0004). Session stays untimed here until you leave or submit.",
+          );
+        }
         created = fallbackCreated;
       } else if (error) {
         toast.error(error.message);

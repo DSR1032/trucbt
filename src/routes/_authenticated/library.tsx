@@ -253,7 +253,9 @@ function Library() {
                   {selectedPaper.title}
                 </DialogTitle>
                 <DialogDescription>
-                  Review the test rules before starting your timed countdown.
+                  {examMode === "practice"
+                    ? "Practice at your own pace with no countdown or negative marking."
+                    : "Review the test rules before starting your timed countdown."}
                 </DialogDescription>
               </DialogHeader>
 

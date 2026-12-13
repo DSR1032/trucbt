@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Pencil, Trash2 } from "lucide-react";
+import { AlertTriangle, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
@@ -105,6 +105,7 @@ function AdminDashboard() {
   const [editSubject, setEditSubject] = useState("");
   const [editDuration, setEditDuration] = useState(180);
   const [editNegativeMarking, setEditNegativeMarking] = useState<NegativeMarkingMode>("none");
+  const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingPaper, setDeletingPaper] = useState<AdminPaper | null>(null);
   const [busyDelete, setBusyDelete] = useState(false);
@@ -114,9 +115,9 @@ function AdminDashboard() {
     total: number;
   } | null>(null);
 
-  const { data: papers = [], refetch } = useQuery({
+  const { data: paperQueryData, refetch } = useQuery({
     queryKey: ["admin-papers"],
-    queryFn: async () => {
+    queryFn: async (): Promise<{ papers: AdminPaper[]; schemaMissing0004: boolean }> => {
       const { data, error } = await supabase
         .from("papers")
         .select("id, title, subject, duration_minutes, published, created_at, negative_marking")
@@ -127,18 +128,27 @@ function AdminDashboard() {
           .select("id, title, subject, duration_minutes, published, created_at")
           .order("created_at", { ascending: false });
         if (fallbackError) throw fallbackError;
-        return (fallback ?? []).map((p) => ({
-          ...p,
-          negative_marking: "none" as NegativeMarkingMode,
-        }));
+        return {
+          papers: (fallback ?? []).map((p) => ({
+            ...p,
+            negative_marking: "none" as NegativeMarkingMode,
+          })),
+          schemaMissing0004: true,
+        };
       }
       if (error) throw error;
-      return (data ?? []).map((p) => ({
-        ...p,
-        negative_marking: normalizeNegativeMarking(p.negative_marking),
-      }));
+      return {
+        papers: (data ?? []).map((p) => ({
+          ...p,
+          negative_marking: normalizeNegativeMarking(p.negative_marking),
+        })),
+        schemaMissing0004: false,
+      };
     },
   });
+
+  const papers = useMemo(() => paperQueryData?.papers ?? [], [paperQueryData]);
+  const schemaMissing0004 = paperQueryData?.schemaMissing0004 ?? false;
 
   const { data: questionRows = [], refetch: refetchStats } = useQuery({
     queryKey: ["admin-paper-question-stats"],
@@ -218,6 +228,7 @@ function AdminDashboard() {
     setEditSubject(paper.subject ?? "");
     setEditDuration(paper.duration_minutes);
     setEditNegativeMarking(paper.negative_marking);
+    setEditError(null);
   }
 
   async function handleSaveEdit(e: React.FormEvent) {
@@ -229,6 +240,7 @@ function AdminDashboard() {
       return;
     }
     setSavingEdit(true);
+    setEditError(null);
     try {
       const { error } = await supabase
         .from("papers")
@@ -249,22 +261,26 @@ function AdminDashboard() {
           })
           .eq("id", editingPaper.id);
         if (fallbackError) throw fallbackError;
-        if (editNegativeMarking !== "none") {
-          toast.info(
-            "Paper updated. Apply migration 0004 in Lovable Cloud to save negative marking.",
-          );
-        } else {
-          toast.success("Paper details updated.");
+        await refetch();
+        if (editNegativeMarking !== editingPaper.negative_marking) {
+          const msg =
+            "Title and time limit saved, but negative marking could not be saved because migration 0004 is not active on this Live database yet (publish DB changes to Live or run 0004 on Live).";
+          setEditError(msg);
+          toast.error(msg);
+          return;
         }
+        toast.success("Paper details updated.");
       } else if (error) {
         throw error;
       } else {
+        await refetch();
         toast.success("Paper details updated.");
       }
       setEditingPaper(null);
-      await refetch();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not update paper.");
+      const msg = err instanceof Error ? err.message : "Could not update paper.";
+      setEditError(msg);
+      toast.error(msg);
     } finally {
       setSavingEdit(false);
     }
@@ -297,6 +313,26 @@ function AdminDashboard() {
           <Link to="/upload">Upload a paper</Link>
         </Button>
       </div>
+
+      {schemaMissing0004 ? (
+        <div
+          role="alert"
+          className="mt-5 flex items-start gap-3 rounded-lg border border-warning/40 bg-warning-soft/50 p-4 text-sm text-foreground"
+        >
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="font-medium">Database migration 0004 is not active on this Live DB</p>
+            <p className="text-xs text-muted-foreground">
+              The Live database does not yet expose{" "}
+              <span className="font-mono">papers.negative_marking</span> (or{" "}
+              <span className="font-mono">attempts.exam_mode</span>). Negative marking and Practice
+              mode run in fallback mode until migration <span className="font-mono">0004</span> is
+              applied to Live (in Lovable Cloud, publish DB changes to Live or run{" "}
+              <span className="font-mono">0004_negative_marking_and_review.sql</span> against Live).
+            </p>
+          </div>
+        </div>
+      ) : null}
 
       {papers.length > 0 ? (
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
@@ -463,8 +499,19 @@ function AdminDashboard() {
             <NegativeMarkingSelect
               id="edit-paper-negative-marking"
               value={editNegativeMarking}
-              onChange={setEditNegativeMarking}
+              onChange={(next) => {
+                setEditNegativeMarking(next);
+                setEditError(null);
+              }}
             />
+            {editError ? (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                {editError}
+              </p>
+            ) : null}
             <DialogFooter className="gap-2 sm:gap-0">
               <Button type="button" variant="outline" onClick={() => setEditingPaper(null)}>
                 Cancel
