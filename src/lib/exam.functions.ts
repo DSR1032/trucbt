@@ -432,7 +432,7 @@ export const submitAttempt = createServerFn({ method: "POST" })
     } else if (attemptError) {
       throw attemptError;
     } else {
-      attempt = fullAttempt;
+      attempt = fullAttempt as unknown as typeof attempt;
     }
 
     if (!attempt || attempt.user_id !== context.userId) throw new Error("Attempt not found.");
@@ -593,7 +593,7 @@ export const getAttemptReview = createServerFn({ method: "POST" })
     } else if (attemptError) {
       throw attemptError;
     } else {
-      attempt = fullAttempt;
+      attempt = fullAttempt as unknown as typeof attempt;
     }
 
     if (!attempt) throw new Error("Attempt not found.");
