@@ -503,7 +503,7 @@ export const submitAttempt = createServerFn({ method: "POST" })
       .update({
         ...fields0004,
         question_times: sanitizedQuestionTimes,
-      })
+      } as never)
       .eq("id", attempt.id);
 
     if (updateError) {
@@ -587,7 +587,8 @@ export const getAttemptReview = createServerFn({ method: "POST" })
       } else if (error0004) {
         throw error0004;
       } else {
-        attempt = attempt0004;
+        // The generated database types may predate the optional question_times column.
+        attempt = attempt0004 as unknown as typeof attempt;
       }
     } else if (attemptError) {
       throw attemptError;
