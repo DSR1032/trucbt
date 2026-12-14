@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Calculator, Check, FileCode2, RotateCcw, Upload, X } from "lucide-react";
 import { AppHeader } from "@/components/AppHeader";
-import { MathText } from "@/components/MathText";
+import { FormattedOptionText, FormattedQuestion } from "@/components/FormattedQuestion";
 import { NegativeMarkingSelect } from "@/components/NegativeMarkingSelect";
 import { QuestionPalette } from "@/components/QuestionPalette";
 import { ScientificCalculator } from "@/components/ScientificCalculator";
@@ -22,7 +22,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useSession } from "@/hooks/useSession";
 import { parseStructuredCbt, type StructuredCbt } from "@/lib/cbt-parse";
-import { formatDuration, OPTION_LETTERS, splitFigureNotice } from "@/lib/format";
+import { formatDuration, OPTION_LETTERS } from "@/lib/format";
 import {
   getGradableMarksTotal,
   SAMPLE_QUICK_TEST_HTML,
@@ -320,11 +320,6 @@ function QuickTestPage() {
     if (stage !== "running" || !activeQuestionId) return;
     setVisited((prev) => (prev[activeQuestionId] ? prev : { ...prev, [activeQuestionId]: true }));
   }, [activeQuestionId, stage]);
-
-  const { cleanText, figureNotice } = useMemo(
-    () => splitFigureNotice(activeQuestion?.text ?? ""),
-    [activeQuestion?.text],
-  );
 
   const answeredCount = Object.keys(answers).length;
   const markedCount = Object.values(marked).filter(Boolean).length;
@@ -795,28 +790,21 @@ function QuickTestPage() {
                   </span>
                 </div>
 
-                <div className="mt-5 max-w-[60ch] break-words font-serif text-base leading-relaxed sm:text-lg">
-                  <MathText text={cleanText} />
+                <div className="mt-5">
+                  <FormattedQuestion
+                    text={activeQuestion?.text ?? ""}
+                    options={activeQuestion?.options ?? []}
+                    sourcePage={activeQuestion?.page ?? null}
+                    localPageImage={
+                      activeQuestion?.page ? parsed.pages[activeQuestion.page] : undefined
+                    }
+                    onOpenOriginalPage={
+                      activeQuestion?.page && parsed.pages[activeQuestion.page]
+                        ? () => setModalPage(activeQuestion.page ?? null)
+                        : undefined
+                    }
+                  />
                 </div>
-
-                {figureNotice ? (
-                  <div className="mt-3 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-foreground">
-                    <span className="font-mono uppercase tracking-wider text-accent">Figure:</span>{" "}
-                    {figureNotice}.
-                  </div>
-                ) : null}
-
-                {activeQuestion?.page && parsed.pages[activeQuestion.page] ? (
-                  <Button
-                    type="button"
-                    variant={figureNotice ? "secondary" : "outline"}
-                    size="sm"
-                    className={figureNotice ? "mt-3 border border-accent/40" : "mt-3"}
-                    onClick={() => setModalPage(activeQuestion.page ?? null)}
-                  >
-                    View original page (p. {activeQuestion.page})
-                  </Button>
-                ) : null}
 
                 <div className="mt-6 space-y-2.5">
                   {(activeQuestion?.options ?? []).map((option, index) => {
@@ -853,7 +841,7 @@ function QuickTestPage() {
                           {OPTION_LETTERS[index]}
                         </span>
                         <span className="min-w-0 flex-1 break-words text-sm">
-                          <MathText text={option} />
+                          <FormattedOptionText option={option} />
                         </span>
                       </button>
                     );
@@ -1084,9 +1072,6 @@ function QuickTestPage() {
                   const outcome = graded?.outcome ?? "unanswered";
                   const earnedMarks = graded?.earnedMarks ?? 0;
                   const givenIndex = graded?.givenIndex ?? null;
-                  const { cleanText: itemStem, figureNotice: itemFigure } = splitFigureNotice(
-                    item.text,
-                  );
                   return (
                     <div key={item.id} className="panel min-w-0 p-5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1104,30 +1089,20 @@ function QuickTestPage() {
                         </span>
                       </div>
 
-                      <div className="mt-3 max-w-[65ch] break-words font-serif text-base leading-relaxed">
-                        <MathText text={itemStem} />
+                      <div className="mt-3">
+                        <FormattedQuestion
+                          text={item.text}
+                          options={item.options}
+                          sourcePage={item.page ?? null}
+                          localPageImage={item.page ? parsed.pages[item.page] : undefined}
+                          onOpenOriginalPage={
+                            item.page && parsed.pages[item.page]
+                              ? () => setModalPage(item.page)
+                              : undefined
+                          }
+                          compact
+                        />
                       </div>
-
-                      {itemFigure ? (
-                        <div className="mt-3 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-foreground">
-                          <span className="font-mono uppercase tracking-wider text-accent">
-                            Figure:
-                          </span>{" "}
-                          {itemFigure}.
-                        </div>
-                      ) : null}
-
-                      {item.page && parsed.pages[item.page] ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="mt-3"
-                          onClick={() => setModalPage(item.page)}
-                        >
-                          View original page (p. {item.page})
-                        </Button>
-                      ) : null}
 
                       <div className="mt-4 space-y-2">
                         {item.options.map((option, optIndex) => {
@@ -1154,7 +1129,7 @@ function QuickTestPage() {
                                   {OPTION_LETTERS[optIndex]}
                                 </span>
                                 <span className="min-w-0 break-words">
-                                  <MathText text={option} />
+                                  <FormattedOptionText option={option} />
                                 </span>
                               </div>
                               <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">

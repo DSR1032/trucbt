@@ -1,13 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCheck, ChevronDown, ChevronUp, Eye, Plus, Save } from "lucide-react";
+import {
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  FileImage,
+  Pencil,
+  Plus,
+  Save,
+  Sparkles,
+} from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
-import { MathText } from "@/components/MathText";
+import { FormattedQuestion } from "@/components/FormattedQuestion";
 import { PageViewer } from "@/components/PageViewer";
+import { FormattedOptionsPicker, QuestionTextEditor } from "@/components/QuestionEditorFields";
 import { QuestionOptionsEditor } from "@/components/QuestionOptionsEditor";
 import { SearchInput } from "@/components/SearchInput";
 import { renderPdfPages } from "@/lib/pdf";
@@ -23,8 +35,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { splitFigureNotice } from "@/lib/format";
+import { formatOcrQuestionForStorage } from "@/lib/question-format";
 
 export const Route = createFileRoute("/_authenticated/papers/$paperId")({
   head: () => ({
@@ -139,6 +151,9 @@ function PaperReview() {
   const [filter, setFilter] = useState<ReviewFilter>("all");
   const [search, setSearch] = useState("");
   const [mapOpen, setMapOpen] = useState(true);
+  const [editAll, setEditAll] = useState(false);
+  const [editingIds, setEditingIds] = useState<Record<string, boolean>>({});
+  const [inlineScansMode, setInlineScansMode] = useState(false);
   const [viewerPage, setViewerPage] = useState<number | null | undefined>(undefined);
   const [attaching, setAttaching] = useState<string | null>(null);
   const [bulkStatus, setBulkStatus] = useState<string | null>(null);
@@ -206,6 +221,9 @@ function PaperReview() {
     hydratedPaperRef.current = paperId;
     setFilter("all");
     setSearch("");
+    setEditAll(false);
+    setEditingIds({});
+    setInlineScansMode(false);
     setRows(mapped);
     setSavedById(Object.fromEntries(mapped.map((item) => [item.id, item])));
   }, [paperId, questions]);
@@ -237,6 +255,7 @@ function PaperReview() {
     const savedRow: EditableQuestion = { ...row, verified: true };
     setRows((prev) => prev.map((r) => (r.id === row.id ? savedRow : r)));
     setSavedById((prev) => ({ ...prev, [row.id]: savedRow }));
+    setEditingIds((prev) => ({ ...prev, [row.id]: false }));
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["admin-paper-question-stats"] }),
       queryClient.invalidateQueries({ queryKey: ["published-paper-summaries"] }),
@@ -304,6 +323,30 @@ function PaperReview() {
     () => rows.filter((r) => !r.verified && r.correct_index !== null).length,
     [rows],
   );
+
+  const formattableCount = useMemo(
+    () => rows.filter((r) => formatOcrQuestionForStorage(r.text, r.options).changed).length,
+    [rows],
+  );
+
+  function handleFormatAllOcr() {
+    let changedCount = 0;
+    setRows((prev) =>
+      prev.map((row) => {
+        const formatted = formatOcrQuestionForStorage(row.text, row.options);
+        if (!formatted.changed) return row;
+        changedCount += 1;
+        return { ...row, text: formatted.text, options: formatted.options };
+      }),
+    );
+    if (changedCount === 0) {
+      toast.info("All questions are already cleanly formatted.");
+    } else {
+      toast.success(
+        `Formatted ${changedCount} question(s). Review and click Save edits to store changes.`,
+      );
+    }
+  }
 
   async function handleVerifyRemaining() {
     const dirtyWithKey = dirtyRows.filter((r) => r.correct_index !== null);
@@ -419,6 +462,7 @@ function PaperReview() {
       });
       setFilter("all");
       setSearch("");
+      setEditingIds((prev) => ({ ...prev, [created.id]: true }));
       await queryClient.invalidateQueries({ queryKey: ["admin-paper-question-stats"] });
       toast.success(`Added blank question at Q${clamped + 1}.`);
       window.setTimeout(() => {
@@ -686,18 +730,50 @@ function PaperReview() {
                   ? "Verifying…"
                   : `Verify all with key (${verifiableUnverifiedCount})`}
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={bulkStatus !== null || formattableCount === 0}
+                onClick={handleFormatAllOcr}
+              >
+                <Sparkles aria-hidden="true" />
+                Format OCR ({formattableCount})
+              </Button>
             </div>
 
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => setMapOpen((open) => !open)}
-              aria-expanded={mapOpen}
-            >
-              {mapOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-              {mapOpen ? "Hide jump strip" : `Question map (${rows.length})`}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={inlineScansMode ? "secondary" : "ghost"}
+                onClick={() => setInlineScansMode((v) => !v)}
+                aria-pressed={inlineScansMode}
+              >
+                <FileImage aria-hidden="true" />
+                {inlineScansMode ? "Scans inline: On" : "Inline scans"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={editAll ? "secondary" : "ghost"}
+                onClick={() => setEditAll((v) => !v)}
+                aria-pressed={editAll}
+              >
+                <Pencil aria-hidden="true" />
+                {editAll ? "Formatted view" : "Edit raw all"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setMapOpen((open) => !open)}
+                aria-expanded={mapOpen}
+              >
+                {mapOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+                {mapOpen ? "Hide jump strip" : `Question map (${rows.length})`}
+              </Button>
+            </div>
           </div>
 
           {mapOpen && rows.length > 0 ? (
@@ -763,6 +839,11 @@ function PaperReview() {
 
           {filteredEntries.map(({ row, displayNumber }) => {
             const dirty = isQuestionDirty(row, savedById[row.id]);
+            const isEditing = editAll || Boolean(editingIds[row.id]) || !row.text.trim();
+            const rowFormatted = isEditing
+              ? formatOcrQuestionForStorage(row.text, row.options)
+              : null;
+
             return (
               <div
                 key={row.id}
@@ -770,7 +851,16 @@ function PaperReview() {
                 className="panel min-w-0 scroll-mt-20 p-4 sm:p-5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-xs text-muted-foreground">Q{displayNumber}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs text-muted-foreground">
+                      Q{displayNumber}
+                    </span>
+                    {!isEditing && row.source_page ? (
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        · p. {row.source_page}
+                      </span>
+                    ) : null}
+                  </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {dirty ? (
                       <span className="rounded-full border border-border bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground">
@@ -794,65 +884,88 @@ function PaperReview() {
                   </div>
                 </div>
 
-                <Textarea
-                  className="mt-3"
-                  rows={2}
-                  placeholder="Enter question statement (supports $LaTeX$ math)…"
-                  value={row.text}
-                  onChange={(e) => patchRow(row.id, { text: e.target.value })}
-                />
-                <div className="mt-3 border-t border-border pt-3 font-serif leading-relaxed">
-                  {row.text.trim() ? (
-                    <MathText text={row.text} />
-                  ) : (
-                    <span className="text-xs italic text-muted-foreground">
-                      Question preview will render here…
-                    </span>
-                  )}
-                </div>
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <span className="text-xs text-muted-foreground">Original page</span>
-                  <Input
-                    type="number"
-                    min={1}
-                    className="h-8 w-20"
-                    value={row.source_page ?? ""}
-                    onChange={(e) =>
-                      patchRow(row.id, {
-                        source_page: e.target.value ? Number(e.target.value) : null,
-                      })
-                    }
-                  />
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setViewerPage(row.source_page)}
-                  >
-                    View
-                  </Button>
-                  {row.source_page && !splitFigureNotice(row.text).figureNotice ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() =>
-                        patchRow(row.id, {
-                          text: `${row.text.trimEnd()}\n[Figure: shown on the original paper's page ${row.source_page}]`,
-                        })
-                      }
-                    >
-                      + Flag figure
-                    </Button>
-                  ) : null}
-                </div>
+                {isEditing ? (
+                  <>
+                    <QuestionTextEditor
+                      value={row.text}
+                      options={row.options}
+                      onChange={(nextText) => patchRow(row.id, { text: nextText })}
+                      canAutoFormat={Boolean(rowFormatted?.changed)}
+                      onAutoFormat={() => {
+                        if (rowFormatted?.changed) {
+                          patchRow(row.id, {
+                            text: rowFormatted.text,
+                            options: rowFormatted.options,
+                          });
+                        }
+                      }}
+                    />
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-muted-foreground">Original page</span>
+                      <Input
+                        type="number"
+                        min={1}
+                        className="h-8 w-20"
+                        value={row.source_page ?? ""}
+                        onChange={(e) =>
+                          patchRow(row.id, {
+                            source_page: e.target.value ? Number(e.target.value) : null,
+                          })
+                        }
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setViewerPage(row.source_page)}
+                      >
+                        View
+                      </Button>
+                      {row.source_page && !splitFigureNotice(row.text).figureNotice ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            patchRow(row.id, {
+                              text: `${row.text.trimEnd()}\n\n[Figure: shown on the original paper's page ${row.source_page}]`,
+                            })
+                          }
+                        >
+                          + Flag figure
+                        </Button>
+                      ) : null}
+                    </div>
 
-                <QuestionOptionsEditor
-                  options={row.options}
-                  correctIndex={row.correct_index}
-                  onChangeOptions={(next) => patchRow(row.id, { options: next })}
-                  onChangeCorrectIndex={(optionIndex) =>
-                    patchRow(row.id, { correct_index: optionIndex })
-                  }
-                />
+                    <QuestionOptionsEditor
+                      options={row.options}
+                      correctIndex={row.correct_index}
+                      onChangeOptions={(next) => patchRow(row.id, { options: next })}
+                      onChangeCorrectIndex={(optionIndex) =>
+                        patchRow(row.id, { correct_index: optionIndex })
+                      }
+                    />
+                  </>
+                ) : (
+                  <>
+                    <div className="mt-3">
+                      <FormattedQuestion
+                        text={row.text}
+                        options={row.options}
+                        sourcePage={row.source_page}
+                        paperId={paperId}
+                        autoExpandScan={inlineScansMode}
+                        onOpenOriginalPage={() => setViewerPage(row.source_page)}
+                        compact
+                      />
+                    </div>
+                    <FormattedOptionsPicker
+                      options={row.options}
+                      correctIndex={row.correct_index}
+                      onChangeCorrectIndex={(optionIndex) =>
+                        patchRow(row.id, { correct_index: optionIndex })
+                      }
+                    />
+                  </>
+                )}
 
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   <Button
@@ -862,6 +975,27 @@ function PaperReview() {
                   >
                     Save &amp; verify
                   </Button>
+                  {!editAll ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setEditingIds((prev) => ({ ...prev, [row.id]: !prev[row.id] }))
+                      }
+                    >
+                      {isEditing ? (
+                        <>
+                          <Check aria-hidden="true" />
+                          Done editing
+                        </>
+                      ) : (
+                        <>
+                          <Pencil aria-hidden="true" />
+                          Edit text
+                        </>
+                      )}
+                    </Button>
+                  ) : null}
                   <Button
                     size="sm"
                     variant="outline"

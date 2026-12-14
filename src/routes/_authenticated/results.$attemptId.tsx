@@ -5,12 +5,12 @@ import { useServerFn } from "@tanstack/react-start";
 import { Check, Clock, X } from "lucide-react";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
-import { MathText } from "@/components/MathText";
+import { FormattedOptionText, FormattedQuestion } from "@/components/FormattedQuestion";
 import { PageViewer } from "@/components/PageViewer";
 import { Button } from "@/components/ui/button";
 import { loadLocalQuestionTimes, summarizeAttemptQuestionTimings } from "@/lib/analytics";
 import { getAttemptReview } from "@/lib/exam.functions";
-import { formatDuration, OPTION_LETTERS, splitFigureNotice } from "@/lib/format";
+import { formatDuration, OPTION_LETTERS } from "@/lib/format";
 import { formatScore, getNegativeMarkingLabel, type QuestionOutcome } from "@/lib/scoring";
 
 export const Route = createFileRoute("/_authenticated/results/$attemptId")({
@@ -217,7 +217,6 @@ function ResultsPage() {
                   </div>
                 ) : (
                   filteredItems.map((item) => {
-                    const { cleanText, figureNotice } = splitFigureNotice(item.text);
                     const badge =
                       item.outcome === "correct"
                         ? {
@@ -260,30 +259,18 @@ function ResultsPage() {
                           </span>
                         </div>
 
-                        <div className="mt-3 max-w-[65ch] break-words font-serif text-base leading-relaxed">
-                          <MathText text={cleanText} />
+                        <div className="mt-3">
+                          <FormattedQuestion
+                            text={item.text}
+                            options={item.options}
+                            sourcePage={item.source_page}
+                            paperId={paper.id}
+                            onOpenOriginalPage={
+                              item.source_page ? () => setViewerPage(item.source_page) : undefined
+                            }
+                            compact
+                          />
                         </div>
-
-                        {figureNotice ? (
-                          <div className="mt-3 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-foreground">
-                            <span className="font-mono uppercase tracking-wider text-accent">
-                              Figure:
-                            </span>{" "}
-                            {figureNotice}
-                          </div>
-                        ) : null}
-
-                        {item.source_page ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="mt-3"
-                            onClick={() => setViewerPage(item.source_page)}
-                          >
-                            View original page (p. {item.source_page})
-                          </Button>
-                        ) : null}
 
                         <div className="mt-4 space-y-2">
                           {item.options.map((option, index) => {
@@ -325,7 +312,7 @@ function ResultsPage() {
                                     )}
                                   </span>
                                   <span className="min-w-0 flex-1 break-words">
-                                    <MathText text={option} />
+                                    <FormattedOptionText option={option} />
                                   </span>
                                 </div>
                                 {isCorrect && isSelected ? (

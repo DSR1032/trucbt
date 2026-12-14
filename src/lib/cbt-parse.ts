@@ -1,3 +1,5 @@
+import { formatOcrQuestionForStorage } from "@/lib/question-format";
+
 /**
  * Structured CBT import: reads question papers saved as standalone CBT pages
  * whose questions live in script data (not rendered DOM), so extraction is
@@ -38,12 +40,7 @@ const CONFIDENT = 1;
 function extractTitle(html: string): string | null {
   const m = /<title>([^<]*)<\/title>/i.exec(html);
   if (!m) return null;
-  return (
-    m[1] ??
-    ""
-  )
-      .replace(/\s*[–—-]\s*(Interactive CBT Mode|CBT Mock)\s*$/i, "")
-      .trim() || null;
+  return (m[1] ?? "").replace(/\s*[–—-]\s*(Interactive CBT Mode|CBT Mock)\s*$/i, "").trim() || null;
 }
 
 function deriveSubject(title: string | null): string | null {
@@ -75,14 +72,15 @@ function parseRawFormat(html: string): StructuredCbt | null {
     const options = parts.slice(4).map((o) => o.trim());
     if (!text || options.some((o) => !o)) continue;
     const normalizedAnswer = answer.toUpperCase();
-    const correctIndex = /^[A-D]$/.test(normalizedAnswer)
-      ? "ABCD".indexOf(normalizedAnswer)
-      : null;
+    const correctIndex = /^[A-D]$/.test(normalizedAnswer) ? "ABCD".indexOf(normalizedAnswer) : null;
     const position = questions.length + 1;
     const marks = position <= 25 || (position >= 56 && position <= 60) ? 1 : 2;
+    const formatted = formatOcrQuestionForStorage(text, options);
     questions.push({
-      text: fig ? `${text}\n[Figure: shown on the original paper's page ${page}]` : text,
-      options,
+      text: fig
+        ? `${formatted.text}\n\n[Figure: shown on the original paper's page ${page}]`
+        : formatted.text,
+      options: formatted.options,
       correctIndex,
       marks,
       confidence: CONFIDENT,
@@ -103,7 +101,15 @@ function parseRawFormat(html: string): StructuredCbt | null {
       : null,
   ].filter((n): n is string => n !== null);
 
-  return { title, subject: deriveSubject(title), durationMinutes: 180, questions, unknownAnswers, notes, pages: {} };
+  return {
+    title,
+    subject: deriveSubject(title),
+    durationMinutes: 180,
+    questions,
+    unknownAnswers,
+    notes,
+    pages: {},
+  };
 }
 
 /* ---------- 2007–2009 questions-array format ---------- */
@@ -159,7 +165,19 @@ function parseJsString(src: string, i: number, quote: string): ParseResult {
         i += 4;
       } else {
         out +=
-          n === "n" ? "\n" : n === "t" ? "\t" : n === "r" ? "\r" : n === "b" ? "\b" : n === "f" ? "\f" : n === "v" ? "\v" : n;
+          n === "n"
+            ? "\n"
+            : n === "t"
+              ? "\t"
+              : n === "r"
+                ? "\r"
+                : n === "b"
+                  ? "\b"
+                  : n === "f"
+                    ? "\f"
+                    : n === "v"
+                      ? "\v"
+                      : n;
         i += 2;
       }
       continue;
@@ -266,16 +284,22 @@ function parseQuestionArray(html: string): StructuredCbt | null {
     const correctIndex = typeof rawAns === "number" && rawAns >= 0 ? rawAns : null;
     const marks = id <= 20 ? 1 : 2;
 
-    let text = rawText.trim();
-    if (common) {
-      text = `${common}\n\n${text}`;
-      commonCount += 1;
-    }
+    const rawCombined = common ? `${common}\n\n${rawText.trim()}` : rawText.trim();
+    if (common) commonCount += 1;
+    const formatted = formatOcrQuestionForStorage(rawCombined, options);
+    let text = formatted.text;
     if (fig && page) {
-      text += `\n[Figure: shown on the original paper's page ${page}]`;
+      text += `\n\n[Figure: shown on the original paper's page ${page}]`;
       figureCount += 1;
     }
-    questions.push({ text, options, correctIndex, marks, confidence: CONFIDENT, page });
+    questions.push({
+      text,
+      options: formatted.options,
+      correctIndex,
+      marks,
+      confidence: CONFIDENT,
+      page,
+    });
   }
   if (questions.length < 5) return null;
 
@@ -285,13 +309,23 @@ function parseQuestionArray(html: string): StructuredCbt | null {
     figureCount > 0
       ? `${figureCount} question(s) refer to figures from the original paper — open them with "View original page".`
       : null,
-    commonCount > 0 ? `${commonCount} question(s) share common data blocks, kept at the top of their text.` : null,
+    commonCount > 0
+      ? `${commonCount} question(s) share common data blocks, kept at the top of their text.`
+      : null,
     unknownAnswers > 0
       ? `${unknownAnswers} question(s) have no answer key in the file — set their correct options during review.`
       : null,
   ].filter((n): n is string => n !== null);
 
-  return { title, subject: deriveSubject(title), durationMinutes: 180, questions, unknownAnswers, notes, pages: {} };
+  return {
+    title,
+    subject: deriveSubject(title),
+    durationMinutes: 180,
+    questions,
+    unknownAnswers,
+    notes,
+    pages: {},
+  };
 }
 
 /** Returns null when the HTML is not one of the supported structured CBT layouts. */
@@ -310,7 +344,12 @@ export function extractPageImages(html: string): Record<number, string> {
     const obj = JSON.parse(m[1] ?? "{}") as Record<string, unknown>;
     for (const [k, v] of Object.entries(obj)) {
       const n = Number.parseInt(k, 10);
-      if (Number.isFinite(n) && typeof v === "string" && /^data:image\/(jpeg|png|webp);base64,/.test(v)) out[n] = v;
+      if (
+        Number.isFinite(n) &&
+        typeof v === "string" &&
+        /^data:image\/(jpeg|png|webp);base64,/.test(v)
+      )
+        out[n] = v;
     }
   } catch {
     /* not JSON — ignore */

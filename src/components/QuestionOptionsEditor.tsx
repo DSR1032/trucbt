@@ -1,4 +1,4 @@
-import { MathText } from "@/components/MathText";
+import { FormattedOptionText } from "@/components/FormattedQuestion";
 import { Input } from "@/components/ui/input";
 import { OPTION_LETTERS } from "@/lib/format";
 
@@ -42,7 +42,7 @@ export function QuestionOptionsEditor({
           />
           {option.trim() ? (
             <span className="w-full break-words pl-9 text-sm text-muted-foreground sm:w-auto sm:max-w-[42%] sm:shrink-0 sm:pl-0 sm:text-foreground">
-              <MathText text={option} />
+              <FormattedOptionText option={option} />
             </span>
           ) : null}
         </div>

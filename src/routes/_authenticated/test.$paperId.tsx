@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
-import { MathText } from "@/components/MathText";
+import { FormattedOptionText, FormattedQuestion } from "@/components/FormattedQuestion";
 import { PageViewer } from "@/components/PageViewer";
 import { QuestionPalette } from "@/components/QuestionPalette";
 import { ScientificCalculator } from "@/components/ScientificCalculator";
@@ -28,7 +28,7 @@ import {
   saveLocalQuestionTimes,
 } from "@/lib/analytics";
 import { getExamQuestions, submitAttempt, type ExamQuestion } from "@/lib/exam.functions";
-import { formatDuration, OPTION_LETTERS, splitFigureNotice } from "@/lib/format";
+import { formatDuration, OPTION_LETTERS } from "@/lib/format";
 import {
   getNegativeMarkingLabel,
   isMissingColumnError,
@@ -383,10 +383,6 @@ function TestRunner() {
     };
   }, [attemptId, buildQuestionTimesSeconds, currentQuestionId, flushActiveQuestionElapsed]);
 
-  const { cleanText, figureNotice } = useMemo(
-    () => splitFigureNotice(question?.text ?? ""),
-    [question?.text],
-  );
   const answeredCount = Object.keys(answers).length;
   const markedCount = Object.values(marked).filter(Boolean).length;
   const unvisitedCount = useMemo(
@@ -487,24 +483,15 @@ function TestRunner() {
                 </span>
               </div>
 
-              <div className="mt-5 max-w-[60ch] break-words font-serif text-base leading-relaxed sm:text-lg">
-                <MathText text={cleanText} />
+              <div className="mt-5">
+                <FormattedQuestion
+                  text={question?.text ?? ""}
+                  options={question?.options ?? []}
+                  sourcePage={question?.source_page ?? null}
+                  paperId={paperId}
+                  onOpenOriginalPage={() => setViewerOpen(true)}
+                />
               </div>
-              {figureNotice ? (
-                <div className="mt-3 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-foreground">
-                  <span className="font-mono uppercase tracking-wider text-accent">Figure:</span>{" "}
-                  {figureNotice}. Open <strong className="font-medium">View original page</strong>{" "}
-                  below to inspect it.
-                </div>
-              ) : null}
-              <Button
-                variant={figureNotice ? "secondary" : "outline"}
-                size="sm"
-                className={figureNotice ? "mt-3 border border-accent/40" : "mt-3"}
-                onClick={() => setViewerOpen(true)}
-              >
-                View original page{question?.source_page ? ` (p. ${question.source_page})` : ""}
-              </Button>
               {viewerOpen ? (
                 <PageViewer
                   key={question?.id}
@@ -539,7 +526,7 @@ function TestRunner() {
                         {OPTION_LETTERS[index]}
                       </span>
                       <span className="min-w-0 flex-1 break-words text-sm">
-                        <MathText text={option} />
+                        <FormattedOptionText option={option} />
                       </span>
                     </button>
                   );

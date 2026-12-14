@@ -1,20 +1,21 @@
 import { useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { Upload, X } from "lucide-react";
+import { Check, Pencil, Sparkles, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
-import { MathText } from "@/components/MathText";
+import { FormattedQuestion } from "@/components/FormattedQuestion";
 import { NegativeMarkingSelect } from "@/components/NegativeMarkingSelect";
+import { FormattedOptionsPicker, QuestionTextEditor } from "@/components/QuestionEditorFields";
 import { QuestionOptionsEditor } from "@/components/QuestionOptionsEditor";
 import { isMissingColumnError, type NegativeMarkingMode } from "@/lib/scoring";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { renderPdfPages } from "@/lib/pdf";
+import { formatOcrQuestionForStorage } from "@/lib/question-format";
 import {
   extractQuestionsFromPages,
   fetchPageHtml,
@@ -60,6 +61,7 @@ function UploadPage() {
   const [progress, setProgress] = useState<number | null>(null);
   const [sourceName, setSourceName] = useState<string | null>(null);
   const [pageImages, setPageImages] = useState<Record<number, string>>({});
+  const [editingIndices, setEditingIndices] = useState<Record<number, boolean>>({});
 
   async function runChunks(
     chunks: Array<{ pages?: string[]; text?: string }>,
@@ -140,6 +142,7 @@ function UploadPage() {
     setBusy(true);
     setQuestions([]);
     setPageImages({});
+    setEditingIndices({});
     try {
       const isHtml = /\.html?$/i.test(file.name) || file.type === "text/html";
       if (isHtml) {
@@ -175,6 +178,7 @@ function UploadPage() {
     setBusy(true);
     setQuestions([]);
     setPageImages({});
+    setEditingIndices({});
     setStatus("Opening the link…");
     try {
       const result = await fetchHtml({ data: { url: link } });
@@ -436,48 +440,135 @@ function UploadPage() {
               <div className="mt-10">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 className="font-serif text-2xl tracking-tight">Review extracted questions</h2>
-                  <Button onClick={handleSave} disabled={busy}>
-                    Save paper
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => {
+                        let updated = 0;
+                        setQuestions((prev) =>
+                          prev.map((q) => {
+                            const formatted = formatOcrQuestionForStorage(q.text, q.options);
+                            if (!formatted.changed) return q;
+                            updated += 1;
+                            return { ...q, text: formatted.text, options: formatted.options };
+                          }),
+                        );
+                        toast.info(
+                          updated > 0
+                            ? `Formatted ${updated} question(s).`
+                            : "Questions are already cleanly formatted.",
+                        );
+                      }}
+                    >
+                      <Sparkles aria-hidden="true" />
+                      Format OCR
+                    </Button>
+                    <Button onClick={handleSave} disabled={busy}>
+                      Save paper
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="mt-5 space-y-4">
-                  {questions.map((question, index) => (
-                    <div key={index} className="panel min-w-0 p-4 sm:p-5">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-xs text-muted-foreground">
-                          Q{index + 1}
-                        </span>
-                        {question.confidence !== null ? (
-                          <span className="font-mono text-[11px] text-muted-foreground">
-                            confidence {Math.round(question.confidence * 100)}%
+                  {questions.map((question, index) => {
+                    const isEditing = Boolean(editingIndices[index]);
+                    const formatted = isEditing
+                      ? formatOcrQuestionForStorage(question.text, question.options)
+                      : null;
+                    return (
+                      <div key={index} className="panel min-w-0 p-4 sm:p-5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-xs text-muted-foreground">
+                            Q{index + 1}
+                            {question.page ? ` · p. ${question.page}` : ""}
                           </span>
+                          <div className="flex items-center gap-2">
+                            {question.confidence !== null ? (
+                              <span className="font-mono text-[11px] text-muted-foreground">
+                                confidence {Math.round(question.confidence * 100)}%
+                              </span>
+                            ) : null}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                setEditingIndices((prev) => ({ ...prev, [index]: !prev[index] }))
+                              }
+                            >
+                              {isEditing ? (
+                                <>
+                                  <Check aria-hidden="true" />
+                                  Done
+                                </>
+                              ) : (
+                                <>
+                                  <Pencil aria-hidden="true" />
+                                  Edit text
+                                </>
+                              )}
+                            </Button>
+                          </div>
+                        </div>
+
+                        {isEditing ? (
+                          <>
+                            <QuestionTextEditor
+                              value={question.text}
+                              options={question.options}
+                              onChange={(nextText) => updateQuestion(index, { text: nextText })}
+                              canAutoFormat={Boolean(formatted?.changed)}
+                              onAutoFormat={() => {
+                                if (formatted?.changed) {
+                                  updateQuestion(index, {
+                                    text: formatted.text,
+                                    options: formatted.options,
+                                  });
+                                }
+                              }}
+                            />
+                            <QuestionOptionsEditor
+                              options={question.options}
+                              correctIndex={question.correctIndex}
+                              onChangeOptions={(next) => updateQuestion(index, { options: next })}
+                              onChangeCorrectIndex={(optionIndex) =>
+                                updateQuestion(index, { correctIndex: optionIndex })
+                              }
+                            />
+                          </>
+                        ) : (
+                          <>
+                            <div className="mt-3">
+                              <FormattedQuestion
+                                text={question.text}
+                                options={question.options}
+                                sourcePage={question.page ?? null}
+                                localPageImage={
+                                  question.page ? pageImages[question.page] : undefined
+                                }
+                                compact
+                              />
+                            </div>
+                            <FormattedOptionsPicker
+                              options={question.options}
+                              correctIndex={question.correctIndex}
+                              onChangeCorrectIndex={(optionIndex) =>
+                                updateQuestion(index, { correctIndex: optionIndex })
+                              }
+                            />
+                          </>
+                        )}
+
+                        {question.correctIndex === null ? (
+                          <p className="mt-3 font-mono text-[11px] text-warning">
+                            Pick the correct option — unanswered questions score zero.
+                          </p>
                         ) : null}
                       </div>
-                      <Textarea
-                        className="mt-3"
-                        rows={2}
-                        value={question.text}
-                        onChange={(e) => updateQuestion(index, { text: e.target.value })}
-                      />
-                      <div className="mt-3 border-t border-border pt-3 font-serif leading-relaxed">
-                        <MathText text={question.text} />
-                      </div>
-                      <QuestionOptionsEditor
-                        options={question.options}
-                        correctIndex={question.correctIndex}
-                        onChangeOptions={(next) => updateQuestion(index, { options: next })}
-                        onChangeCorrectIndex={(optionIndex) =>
-                          updateQuestion(index, { correctIndex: optionIndex })
-                        }
-                      />
-                      {question.correctIndex === null ? (
-                        <p className="mt-3 font-mono text-[11px] text-warning">
-                          Pick the correct option — unanswered questions score zero.
-                        </p>
-                      ) : null}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             ) : null}
