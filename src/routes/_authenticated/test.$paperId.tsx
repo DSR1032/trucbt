@@ -488,7 +488,6 @@ function TestRunner() {
                   text={question?.text ?? ""}
                   options={question?.options ?? []}
                   sourcePage={question?.source_page ?? null}
-                  paperId={paperId}
                   onOpenOriginalPage={() => setViewerOpen(true)}
                 />
               </div>

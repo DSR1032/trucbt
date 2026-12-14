@@ -4,6 +4,7 @@ import { Calculator, Check, FileCode2, RotateCcw, Upload, X } from "lucide-react
 import { AppHeader } from "@/components/AppHeader";
 import { FormattedOptionText, FormattedQuestion } from "@/components/FormattedQuestion";
 import { NegativeMarkingSelect } from "@/components/NegativeMarkingSelect";
+import { PageViewer } from "@/components/PageViewer";
 import { QuestionPalette } from "@/components/QuestionPalette";
 import { ScientificCalculator } from "@/components/ScientificCalculator";
 import {
@@ -93,49 +94,6 @@ function PublicQuickTestHeader() {
         </div>
       </div>
     </header>
-  );
-}
-
-function LocalPageModal({
-  title,
-  page,
-  image,
-  onClose,
-}: {
-  title: string;
-  page: number;
-  image: string;
-  onClose: () => void;
-}) {
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Original page ${page}`}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-      onClick={onClose}
-    >
-      <div
-        className="panel flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <p className="font-mono text-xs text-muted-foreground">
-            {title} · Original page {page}
-          </p>
-          <Button type="button" size="sm" variant="ghost" onClick={onClose} aria-label="Close page">
-            <X className="size-4" />
-          </Button>
-        </div>
-        <div className="overflow-auto bg-secondary/30 p-3">
-          <img
-            src={image}
-            alt={`Original question paper page ${page}`}
-            className="mx-auto max-w-full rounded border border-border"
-          />
-        </div>
-      </div>
-    </div>
   );
 }
 
@@ -360,8 +318,6 @@ function QuickTestPage() {
       }))
       .filter((entry) => (resultFilter === "all" ? true : entry.graded?.outcome === resultFilter));
   }, [breakdown, resultFilter, sessionQuestions]);
-
-  const activeModalImage = modalPage !== null && parsed ? parsed.pages[modalPage] : undefined;
 
   return (
     <div className="min-h-screen bg-background">
@@ -795,9 +751,6 @@ function QuickTestPage() {
                     text={activeQuestion?.text ?? ""}
                     options={activeQuestion?.options ?? []}
                     sourcePage={activeQuestion?.page ?? null}
-                    localPageImage={
-                      activeQuestion?.page ? parsed.pages[activeQuestion.page] : undefined
-                    }
                     onOpenOriginalPage={
                       activeQuestion?.page && parsed.pages[activeQuestion.page]
                         ? () => setModalPage(activeQuestion.page ?? null)
@@ -1094,7 +1047,6 @@ function QuickTestPage() {
                           text={item.text}
                           options={item.options}
                           sourcePage={item.page ?? null}
-                          localPageImage={item.page ? parsed.pages[item.page] : undefined}
                           onOpenOriginalPage={
                             item.page && parsed.pages[item.page]
                               ? () => setModalPage(item.page)
@@ -1169,11 +1121,11 @@ function QuickTestPage() {
       </main>
 
       {calcOpen ? <ScientificCalculator onClose={() => setCalcOpen(false)} /> : null}
-      {modalPage !== null && parsed && activeModalImage ? (
-        <LocalPageModal
-          title={parsed.title}
-          page={modalPage}
-          image={activeModalImage}
+      {modalPage !== null && parsed ? (
+        <PageViewer
+          key={String(modalPage)}
+          localPages={parsed.pages}
+          initialPage={modalPage}
           onClose={() => setModalPage(null)}
         />
       ) : null}

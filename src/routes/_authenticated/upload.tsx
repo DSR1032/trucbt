@@ -8,6 +8,7 @@ import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
 import { FormattedQuestion } from "@/components/FormattedQuestion";
 import { NegativeMarkingSelect } from "@/components/NegativeMarkingSelect";
+import { PageViewer } from "@/components/PageViewer";
 import { FormattedOptionsPicker, QuestionTextEditor } from "@/components/QuestionEditorFields";
 import { QuestionOptionsEditor } from "@/components/QuestionOptionsEditor";
 import { isMissingColumnError, type NegativeMarkingMode } from "@/lib/scoring";
@@ -62,6 +63,7 @@ function UploadPage() {
   const [sourceName, setSourceName] = useState<string | null>(null);
   const [pageImages, setPageImages] = useState<Record<number, string>>({});
   const [editingIndices, setEditingIndices] = useState<Record<number, boolean>>({});
+  const [viewerPage, setViewerPage] = useState<number | null | undefined>(undefined);
 
   async function runChunks(
     chunks: Array<{ pages?: string[]; text?: string }>,
@@ -529,6 +531,18 @@ function UploadPage() {
                                 }
                               }}
                             />
+                            {question.page && pageImages[question.page] ? (
+                              <div className="mt-3">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => setViewerPage(question.page ?? null)}
+                                >
+                                  View original page (p. {question.page})
+                                </Button>
+                              </div>
+                            ) : null}
                             <QuestionOptionsEditor
                               options={question.options}
                               correctIndex={question.correctIndex}
@@ -545,8 +559,10 @@ function UploadPage() {
                                 text={question.text}
                                 options={question.options}
                                 sourcePage={question.page ?? null}
-                                localPageImage={
-                                  question.page ? pageImages[question.page] : undefined
+                                onOpenOriginalPage={
+                                  question.page && pageImages[question.page]
+                                    ? () => setViewerPage(question.page ?? null)
+                                    : undefined
                                 }
                                 compact
                               />
@@ -575,6 +591,14 @@ function UploadPage() {
           </>
         )}
       </main>
+      {viewerPage !== undefined ? (
+        <PageViewer
+          key={String(viewerPage)}
+          localPages={pageImages}
+          initialPage={viewerPage}
+          onClose={() => setViewerPage(undefined)}
+        />
+      ) : null}
     </div>
   );
 }

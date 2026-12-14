@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronUp,
   Eye,
-  FileImage,
   Pencil,
   Plus,
   Save,
@@ -153,7 +152,6 @@ function PaperReview() {
   const [mapOpen, setMapOpen] = useState(true);
   const [editAll, setEditAll] = useState(false);
   const [editingIds, setEditingIds] = useState<Record<string, boolean>>({});
-  const [inlineScansMode, setInlineScansMode] = useState(false);
   const [viewerPage, setViewerPage] = useState<number | null | undefined>(undefined);
   const [attaching, setAttaching] = useState<string | null>(null);
   const [bulkStatus, setBulkStatus] = useState<string | null>(null);
@@ -223,7 +221,6 @@ function PaperReview() {
     setSearch("");
     setEditAll(false);
     setEditingIds({});
-    setInlineScansMode(false);
     setRows(mapped);
     setSavedById(Object.fromEntries(mapped.map((item) => [item.id, item])));
   }, [paperId, questions]);
@@ -746,16 +743,6 @@ function PaperReview() {
               <Button
                 type="button"
                 size="sm"
-                variant={inlineScansMode ? "secondary" : "ghost"}
-                onClick={() => setInlineScansMode((v) => !v)}
-                aria-pressed={inlineScansMode}
-              >
-                <FileImage aria-hidden="true" />
-                {inlineScansMode ? "Scans inline: On" : "Inline scans"}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
                 variant={editAll ? "secondary" : "ghost"}
                 onClick={() => setEditAll((v) => !v)}
                 aria-pressed={editAll}
@@ -951,8 +938,6 @@ function PaperReview() {
                         text={row.text}
                         options={row.options}
                         sourcePage={row.source_page}
-                        paperId={paperId}
-                        autoExpandScan={inlineScansMode}
                         onOpenOriginalPage={() => setViewerPage(row.source_page)}
                         compact
                       />

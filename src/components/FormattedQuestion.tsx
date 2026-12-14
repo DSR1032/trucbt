@@ -1,6 +1,4 @@
-import { useMemo, useState } from "react";
-import { ChevronDown, ChevronUp, FileImage } from "lucide-react";
-import { InlinePagePreview } from "@/components/InlinePagePreview";
+import { useMemo } from "react";
 import { MathText } from "@/components/MathText";
 import { Button } from "@/components/ui/button";
 import { cleanOptionText, parseFormattedQuestion } from "@/lib/question-format";
@@ -32,40 +30,25 @@ type FormattedQuestionProps = {
   text: string;
   options?: ReadonlyArray<string> | undefined;
   sourcePage?: number | null | undefined;
-  paperId?: string | undefined;
-  localPageImage?: string | undefined;
   onOpenOriginalPage?: (() => void) | undefined;
-  forceInlinePage?: boolean | undefined;
-  autoExpandScan?: boolean | undefined;
   compact?: boolean | undefined;
   showPageControls?: boolean | undefined;
 };
 
 /**
  * Renders question statements, Common Data / Linked Answer passages, code blocks,
- * OCR math expressions, figure callouts, and optional inline original page scans
+ * OCR math expressions, figure callouts, and the View original page trigger
  * consistently across exam, review, quick-test, and results views.
  */
 export function FormattedQuestion({
   text,
   options = [],
   sourcePage = null,
-  paperId,
-  localPageImage,
   onOpenOriginalPage,
-  forceInlinePage = false,
-  autoExpandScan = false,
   compact = false,
   showPageControls = true,
 }: FormattedQuestionProps) {
-  const [inlineOpen, setInlineOpen] = useState(false);
-
   const parsed = useMemo(() => parseFormattedQuestion(text, options), [options, text]);
-
-  const canShowInline = Boolean(sourcePage && (paperId || localPageImage));
-  const isInlineVisible =
-    canShowInline &&
-    (forceInlinePage || inlineOpen || (autoExpandScan && parsed.needsOriginalPage));
 
   return (
     <div className="space-y-3">
@@ -131,7 +114,7 @@ export function FormattedQuestion({
           <span className="font-mono uppercase tracking-wider text-accent">Figure:</span>{" "}
           {parsed.figureNotice}.
           {showPageControls && sourcePage
-            ? " Open the original page below to inspect the diagram."
+            ? " Use View original page below to inspect the diagram."
             : ""}
         </div>
       ) : null}
@@ -152,46 +135,18 @@ export function FormattedQuestion({
         </div>
       ) : null}
 
-      {showPageControls && (onOpenOriginalPage || canShowInline) ? (
+      {showPageControls && onOpenOriginalPage ? (
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          {onOpenOriginalPage ? (
-            <Button
-              type="button"
-              variant={parsed.needsOriginalPage ? "secondary" : "outline"}
-              size="sm"
-              className={parsed.needsOriginalPage ? "border border-accent/40" : ""}
-              onClick={onOpenOriginalPage}
-            >
-              View original page{sourcePage ? ` (p. ${sourcePage})` : ""}
-            </Button>
-          ) : null}
-          {canShowInline && !forceInlinePage ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setInlineOpen((open) => !open)}
-              aria-expanded={inlineOpen}
-            >
-              <FileImage className="size-3.5" aria-hidden="true" />
-              {inlineOpen ? "Hide scan inline" : `Show scan inline (p. ${sourcePage})`}
-              {inlineOpen ? (
-                <ChevronUp className="size-3.5" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="size-3.5" aria-hidden="true" />
-              )}
-            </Button>
-          ) : null}
+          <Button
+            type="button"
+            variant={parsed.needsOriginalPage ? "secondary" : "outline"}
+            size="sm"
+            className={parsed.needsOriginalPage ? "border border-accent/40" : ""}
+            onClick={onOpenOriginalPage}
+          >
+            View original page{sourcePage ? ` (p. ${sourcePage})` : ""}
+          </Button>
         </div>
-      ) : null}
-
-      {isInlineVisible && sourcePage ? (
-        <InlinePagePreview
-          page={sourcePage}
-          paperId={paperId}
-          localImage={localPageImage}
-          onOpenFullViewer={onOpenOriginalPage}
-        />
       ) : null}
     </div>
   );

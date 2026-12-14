@@ -264,7 +264,6 @@ function ResultsPage() {
                             text={item.text}
                             options={item.options}
                             sourcePage={item.source_page}
-                            paperId={paper.id}
                             onOpenOriginalPage={
                               item.source_page ? () => setViewerPage(item.source_page) : undefined
                             }
