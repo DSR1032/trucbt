@@ -59,7 +59,7 @@ function mapNonMathSegments(text: string, transform: (segment: string) => string
 }
 
 /** Converts single-block Unicode PDF matrix glyphs (....) into KaTeX bmatrix blocks. */
-function convertUnicodeMatrices(segment: string): string {
+function convertUnicodeMatrices(segment: string, inline = false): string {
   return segment.replace(/[^]*?[]*/g, (rawMatch) => {
     const cleaned = rawMatch.replace(/\r?\n/g, " ");
     const rawSegments = cleaned
@@ -83,7 +83,8 @@ function convertUnicodeMatrices(segment: string): string {
     const body = rows
       .map((cells) => cells.map((c) => c.replace(/−/g, "-")).join(" & "))
       .join(" \\\\ ");
-    return `\n$$\\begin{bmatrix} ${body} \\end{bmatrix}$$\n`;
+    const latex = `\\begin{bmatrix} ${body} \\end{bmatrix}`;
+    return inline ? `$${latex}$` : `\n$$${latex}$$\n`;
   });
 }
 
@@ -111,9 +112,9 @@ function convertPiecewiseBlocks(segment: string): string {
 }
 
 /** Cleans common PDF-to-text OCR spacing and vector-arrow noise without altering numeric values. */
-export function cleanOcrSegment(segment: string): string {
+export function cleanOcrSegment(segment: string, options?: { inline?: boolean }): string {
   let out = segment.replace(/\r\n/g, "\n");
-  out = convertUnicodeMatrices(out);
+  out = convertUnicodeMatrices(out, options?.inline ?? false);
   out = convertPiecewiseBlocks(out);
 
   return mapNonMathSegments(out, (plain) =>
@@ -145,7 +146,7 @@ export function cleanOcrSegment(segment: string): string {
 
 /** Cleans an individual MCQ option label without removing signs, numbers, or units. */
 export function cleanOptionText(option: string): string {
-  const cleaned = cleanOcrSegment(option).replace(/\n+/g, " ").trim();
+  const cleaned = cleanOcrSegment(option, { inline: true }).replace(/\n+/g, " ").trim();
   return cleaned || option.trim();
 }
 
