@@ -561,9 +561,9 @@ export const getAttemptReview = createServerFn({ method: "POST" })
 
     const { data: fullAttempt, error: attemptError } = await supabaseAdmin
       .from("attempts")
-      .select(
-        "id, user_id, paper_id, started_at, submitted_at, answers, time_taken_seconds, exam_mode, negative_marking, question_times",
-      )
+      // Select the row so optional timing fields remain forward-compatible with
+      // generated types and older database schemas.
+      .select("*")
       .eq("id", data.attemptId)
       .maybeSingle();
 
@@ -593,7 +593,7 @@ export const getAttemptReview = createServerFn({ method: "POST" })
     } else if (attemptError) {
       throw attemptError;
     } else {
-      attempt = fullAttempt as unknown as typeof attempt;
+      attempt = fullAttempt;
     }
 
     if (!attempt) throw new Error("Attempt not found.");
