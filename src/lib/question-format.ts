@@ -122,7 +122,7 @@ export function cleanOcrSegment(segment: string, options?: { inline?: boolean })
       // Strip repeated isolated "r" glyphs left by PDF vector arrows (\vec{A} -> A r r).
       .replace(/(?:\s+r){2,}(?=\s|$|[.,;:?)])/g, "")
       .replace(/^r\s+(?=[A-Z])/g, "")
-      // Normalize horizontal whitespace while preserving explicit line breaks.
+      // Normalize horizontal whitespace while preserving explicit line breaks and spaces next to $math$.
       .replace(/[ \t\u00a0]{2,}/g, " ")
       // Tighten spaced function calls & parenthesized math tokens like G (s ) -> G(s), h1 (t ) -> h1(t).
       .replace(
@@ -138,10 +138,10 @@ export function cleanOcrSegment(segment: string, options?: { inline?: boolean })
       // Normalize spaced comparison operators like k> 0 -> k > 0.
       .replace(/([A-Za-z0-9)])>\s+0\b/g, "$1 > 0")
       .replace(/\s+([,.;:?])/g, "$1")
-      .replace(/\s*∣∣\s*|\s*\|\|\s*/g, "\n\n")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim(),
-  );
+      .replace(/\s*∣∣\s*|\s*\|\|\s*/g, "\n\n"),
+  )
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 /** Cleans an individual MCQ option label without removing signs, numbers, or units. */
