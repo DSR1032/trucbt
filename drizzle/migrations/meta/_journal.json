@@ -43,6 +43,13 @@
       "when": 1797254400000,
       "tag": "0005_question_time_tracking",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797499242513,
+      "tag": "0006_add_nat_question_answers",
+      "breakpoints": true
     }
   ]
 }

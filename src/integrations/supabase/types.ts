@@ -22,6 +22,7 @@ export type Database = {
           id: string
           negative_marking: string
           paper_id: string
+          question_times: NonNullable<Json>
           score: number | null
           started_at: string
           submitted_at: string | null
@@ -37,6 +38,7 @@ export type Database = {
           id?: string
           negative_marking?: string
           paper_id: string
+          question_times?: NonNullable<Json>
           score?: number | null
           started_at?: string
           submitted_at?: string | null
@@ -51,6 +53,7 @@ export type Database = {
           id?: string
           negative_marking?: string
           paper_id?: string
+          question_times?: NonNullable<Json>
           score?: number | null
           started_at?: string
           submitted_at?: string | null
@@ -166,10 +169,13 @@ export type Database = {
           created_at: string
           id: string
           marks: number
+          nat_answer_max: number | null
+          nat_answer_min: number | null
           ocr_confidence: number | null
           options: NonNullable<Json>
           paper_id: string
           position: number
+          question_type: string
           source_page: number | null
           text: string
           verified: boolean
@@ -180,10 +186,13 @@ export type Database = {
           created_at?: string
           id?: string
           marks?: number
+          nat_answer_max?: number | null
+          nat_answer_min?: number | null
           ocr_confidence?: number | null
           options?: NonNullable<Json>
           paper_id: string
           position?: number
+          question_type?: string
           source_page?: number | null
           text: string
           verified?: boolean
@@ -193,10 +202,13 @@ export type Database = {
           created_at?: string
           id?: string
           marks?: number
+          nat_answer_max?: number | null
+          nat_answer_min?: number | null
           ocr_confidence?: number | null
           options?: NonNullable<Json>
           paper_id?: string
           position?: number
+          question_type?: string
           source_page?: number | null
           text?: string
           verified?: boolean
