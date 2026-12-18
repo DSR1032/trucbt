@@ -9,8 +9,10 @@ import {
   normalizeExamMode,
   normalizeNegativeMarking,
   type ExamMode,
+  type ExamAnswer,
   type ExamScoreBreakdown,
   type NegativeMarkingMode,
+  type QuestionType,
   type QuestionOutcome,
 } from "@/lib/scoring";
 
@@ -18,6 +20,9 @@ export type ExtractedQuestion = {
   text: string;
   options: string[];
   correctIndex: number | null;
+  questionType: QuestionType;
+  natAnswerMin: number | null;
+  natAnswerMax: number | null;
   marks: number;
   confidence: number | null;
   page?: number | null;
@@ -28,6 +33,7 @@ export type ExamQuestion = {
   position: number;
   text: string;
   options: string[];
+  questionType: QuestionType;
   marks: number;
   source_page: number | null;
 };
@@ -57,8 +63,11 @@ export type ReviewQuestionItem = {
   position: number;
   text: string;
   options: string[];
+  questionType: QuestionType;
+  natAnswerMin: number | null;
+  natAnswerMax: number | null;
   correctIndex: number | null;
-  givenIndex: number | null;
+  givenAnswer: ExamAnswer | null;
   marks: number;
   earnedMarks: number;
   outcome: QuestionOutcome;
@@ -235,6 +244,9 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
             text: z.string().min(1),
             options: z.array(z.string()).default([]),
             correctIndex: z.number().int().nullable().default(null),
+            questionType: z.enum(["mcq", "nat"]).default("mcq"),
+            natAnswerMin: z.number().finite().nullable().default(null),
+            natAnswerMax: z.number().finite().nullable().default(null),
             marks: z.number().int().min(1).default(1),
             confidence: z.number().nullable().default(null),
           }),
@@ -243,7 +255,14 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
     });
 
     const result = shape.parse(parsed);
-    return { questions: result.questions };
+      return {
+        questions: result.questions.map((question) => ({
+          ...question,
+          questionType: question.questionType,
+          natAnswerMin: question.natAnswerMin,
+          natAnswerMax: question.natAnswerMax,
+        })),
+      };
   });
 
 /** Signed-in students/admins: published papers with question counts and total marks (no answer keys). */
@@ -363,7 +382,7 @@ export const getExamQuestions = createServerFn({ method: "POST" })
 
       const { data: rows, error } = await supabaseAdmin
         .from("questions")
-        .select("id, position, text, options, marks, source_page")
+        .select("id, position, text, options, question_type, marks, source_page")
         .eq("paper_id", data.paperId)
         .order("position", { ascending: true });
       if (error) throw error;
@@ -382,6 +401,7 @@ export const getExamQuestions = createServerFn({ method: "POST" })
           position: row.position,
           text: row.text,
           options: Array.isArray(row.options) ? (row.options as string[]) : [],
+          questionType: row.question_type === "nat" ? "nat" : "mcq",
           marks: row.marks,
           source_page: row.source_page,
         })),
@@ -396,7 +416,16 @@ export const submitAttempt = createServerFn({ method: "POST" })
     z
       .object({
         attemptId: z.string().uuid(),
-        answers: z.record(z.string(), z.number().int()),
+        answers: z.record(
+          z.string(),
+          z.union([
+            z.number().int(),
+            z
+              .string()
+              .max(100)
+              .regex(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i),
+          ]),
+        ),
         examMode: z.enum(["exam", "practice"]).optional(),
         questionTimes: z.record(z.string(), z.number()).optional(),
       })
@@ -460,7 +489,7 @@ export const submitAttempt = createServerFn({ method: "POST" })
 
     const { data: questions, error: questionsError } = await supabaseAdmin
       .from("questions")
-      .select("id, correct_index, marks")
+      .select("id, correct_index, question_type, nat_answer_min, nat_answer_max, marks")
       .eq("paper_id", attempt.paper_id);
     if (questionsError) throw questionsError;
 
@@ -642,7 +671,9 @@ export const getAttemptReview = createServerFn({ method: "POST" })
 
     const { data: questionRows, error: questionsError } = await supabaseAdmin
       .from("questions")
-      .select("id, position, text, options, correct_index, marks, source_page")
+      .select(
+        "id, position, text, options, correct_index, question_type, nat_answer_min, nat_answer_max, marks, source_page",
+      )
       .eq("paper_id", attempt.paper_id)
       .order("position", { ascending: true });
     if (questionsError) throw questionsError;
@@ -664,6 +695,9 @@ export const getAttemptReview = createServerFn({ method: "POST" })
       position: q.position,
       text: q.text,
       options: Array.isArray(q.options) ? (q.options as string[]) : [],
+      question_type: q.question_type === "nat" ? "nat" : "mcq",
+      nat_answer_min: q.nat_answer_min,
+      nat_answer_max: q.nat_answer_max,
       correct_index: q.correct_index,
       marks: q.marks,
       source_page: q.source_page,
@@ -685,7 +719,10 @@ export const getAttemptReview = createServerFn({ method: "POST" })
         text: q.text,
         options: q.options,
         correctIndex: q.correct_index,
-        givenIndex: graded?.givenIndex ?? null,
+        givenAnswer: graded?.givenAnswer ?? null,
+        questionType: q.question_type,
+        natAnswerMin: q.nat_answer_min,
+        natAnswerMax: q.nat_answer_max,
         marks: q.marks,
         earnedMarks: graded?.earnedMarks ?? 0,
         outcome: graded?.outcome ?? "unanswered",

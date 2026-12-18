@@ -7,6 +7,17 @@ export type QuickTestQuestion = StructuredCbtQuestion & {
 
 export type QuickTestScope = "all" | "range" | "custom";
 
+export function hasQuickTestAnswerKey(question: QuickTestQuestion): boolean {
+  if (question.questionType === "nat") {
+    return (
+      question.natAnswerMin !== null &&
+      question.natAnswerMax !== null &&
+      question.natAnswerMin <= question.natAnswerMax
+    );
+  }
+  return question.correctIndex !== null;
+}
+
 export function toQuickTestQuestions(parsed: StructuredCbt): QuickTestQuestion[] {
   return parsed.questions.map((q, index) => ({
     ...q,
@@ -38,15 +49,13 @@ export function selectQuickTestQuestions(params: {
     base = questions;
   }
 
-  return onlyWithKey ? base.filter((q) => q.correctIndex !== null) : base;
+  return onlyWithKey ? base.filter(hasQuickTestAnswerKey) : base;
 }
 
-export function getGradableMarksTotal(
-  questions: ReadonlyArray<{ marks: number; correctIndex: number | null }>,
-): number {
+export function getGradableMarksTotal(questions: ReadonlyArray<QuickTestQuestion>): number {
   let total = 0;
   for (const q of questions) {
-    if (q.correctIndex !== null) total += q.marks;
+    if (hasQuickTestAnswerKey(q)) total += q.marks;
   }
   return total;
 }

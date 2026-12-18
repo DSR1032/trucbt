@@ -1,5 +1,7 @@
 export type NegativeMarkingMode = "none" | "one_third" | "one_fourth" | "one_half";
 export type ExamMode = "exam" | "practice";
+export type QuestionType = "mcq" | "nat";
+export type ExamAnswer = number | string;
 
 export const NEGATIVE_MARKING_OPTIONS: Array<{
   value: NegativeMarkingMode;
@@ -78,6 +80,9 @@ export type GradableQuestion = {
   id: string;
   marks: number;
   correct_index: number | null;
+  question_type?: QuestionType | null;
+  nat_answer_min?: number | null;
+  nat_answer_max?: number | null;
 };
 
 export type QuestionOutcome = "correct" | "incorrect" | "unanswered" | "ungraded";
@@ -85,7 +90,7 @@ export type QuestionOutcome = "correct" | "incorrect" | "unanswered" | "ungraded
 export type GradedQuestionResult = {
   questionId: string;
   outcome: QuestionOutcome;
-  givenIndex: number | null;
+  givenAnswer: ExamAnswer | null;
   earnedMarks: number;
 };
 
@@ -101,9 +106,31 @@ export type ExamScoreBreakdown = {
   resultsByQuestionId: Record<string, GradedQuestionResult>;
 };
 
+export function hasGradingKey(question: GradableQuestion): boolean {
+  if (question.question_type === "nat") {
+    const min = question.nat_answer_min;
+    const max = question.nat_answer_max;
+    return (
+      typeof min === "number" &&
+      Number.isFinite(min) &&
+      typeof max === "number" &&
+      Number.isFinite(max) &&
+      min <= max
+    );
+  }
+  return question.correct_index !== null;
+}
+
+function parseNumericAnswer(answer: ExamAnswer | undefined): number | null {
+  if (typeof answer === "number") return Number.isFinite(answer) ? answer : null;
+  if (typeof answer !== "string" || !answer.trim()) return null;
+  const parsed = Number(answer);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export function gradeQuestions(params: {
   questions: GradableQuestion[];
-  answers: Record<string, number>;
+  answers: Record<string, ExamAnswer>;
   negativeMarking: NegativeMarkingMode;
   examMode: ExamMode;
 }): ExamScoreBreakdown {
@@ -122,49 +149,57 @@ export function gradeQuestions(params: {
   for (const question of questions) {
     totalMarks += question.marks;
     const given = answers[question.id];
-    const givenIndex = typeof given === "number" ? given : null;
+    const givenAnswer = typeof given === "number" || typeof given === "string" ? given : null;
 
-    if (question.correct_index === null) {
+    if (!hasGradingKey(question)) {
       ungradedCount += 1;
       resultsByQuestionId[question.id] = {
         questionId: question.id,
         outcome: "ungraded",
-        givenIndex,
+        givenAnswer,
         earnedMarks: 0,
       };
       continue;
     }
 
-    if (givenIndex === null) {
+    if (givenAnswer === null || (typeof givenAnswer === "string" && !givenAnswer.trim())) {
       unansweredCount += 1;
       resultsByQuestionId[question.id] = {
         questionId: question.id,
         outcome: "unanswered",
-        givenIndex: null,
+        givenAnswer: null,
         earnedMarks: 0,
       };
       continue;
     }
 
-    if (givenIndex === question.correct_index) {
+    const isNat = question.question_type === "nat";
+    const numericAnswer = isNat ? parseNumericAnswer(givenAnswer) : null;
+    const isCorrect = isNat
+      ? numericAnswer !== null &&
+        numericAnswer >= (question.nat_answer_min as number) &&
+        numericAnswer <= (question.nat_answer_max as number)
+      : typeof givenAnswer === "number" && givenAnswer === question.correct_index;
+
+    if (isCorrect) {
       correctCount += 1;
       positiveRaw += question.marks;
       resultsByQuestionId[question.id] = {
         questionId: question.id,
         outcome: "correct",
-        givenIndex,
+        givenAnswer,
         earnedMarks: roundScore(question.marks),
       };
       continue;
     }
 
     incorrectCount += 1;
-    const penalty = question.marks * penaltyRatio;
+    const penalty = isNat ? 0 : question.marks * penaltyRatio;
     penaltyRaw += penalty;
     resultsByQuestionId[question.id] = {
       questionId: question.id,
       outcome: "incorrect",
-      givenIndex,
+      givenAnswer,
       earnedMarks: penalty > 0 ? -roundScore(penalty) : 0,
     };
   }

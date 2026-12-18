@@ -9,6 +9,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
+import type { ExamAnswer } from "@/lib/scoring";
 
 export type PaletteQuestionItem = {
   id: string;
@@ -17,7 +18,7 @@ export type PaletteQuestionItem = {
 export type QuestionPaletteProps = {
   questions: ReadonlyArray<PaletteQuestionItem>;
   current: number;
-  answers: Record<string, number>;
+  answers: Record<string, ExamAnswer>;
   marked: Record<string, boolean>;
   answeredCount: number;
   markedCount: number;
