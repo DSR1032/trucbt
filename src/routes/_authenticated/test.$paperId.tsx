@@ -8,6 +8,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
 import { FormattedOptionText, FormattedQuestion } from "@/components/FormattedQuestion";
+import { NatAnswerInput } from "@/components/NatAnswerInput";
 import { PageViewer } from "@/components/PageViewer";
 import { QuestionPalette } from "@/components/QuestionPalette";
 import { ScientificCalculator } from "@/components/ScientificCalculator";
@@ -32,8 +33,10 @@ import { formatDuration, OPTION_LETTERS } from "@/lib/format";
 import {
   getNegativeMarkingLabel,
   isMissingColumnError,
+  isValidNatAnswerString,
   normalizeExamMode,
   normalizeNegativeMarking,
+  type ExamAnswer,
   type ExamMode,
   type NegativeMarkingMode,
 } from "@/lib/scoring";
@@ -63,7 +66,7 @@ export const Route = createFileRoute("/_authenticated/test/$paperId")({
 type AttemptRow = {
   id: string;
   started_at: string;
-  answers: Record<string, number>;
+  answers: Record<string, ExamAnswer>;
   examMode: ExamMode;
   negativeMarking: NegativeMarkingMode;
 };
@@ -78,14 +81,14 @@ function TestRunner() {
   const submit = useServerFn(submitAttempt);
 
   const [attempt, setAttempt] = useState<AttemptRow | null>(null);
-  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [answers, setAnswers] = useState<Record<string, ExamAnswer>>({});
   const [marked, setMarked] = useState<Record<string, boolean>>({});
   const [visited, setVisited] = useState<Record<string, boolean>>({});
   const [current, setCurrent] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [submitting, setSubmitting] = useState(false);
   const submittedRef = useRef(false);
-  const latestAnswersRef = useRef<Record<string, number>>({});
+  const latestAnswersRef = useRef<Record<string, ExamAnswer>>({});
   const questionMsRef = useRef<Record<string, number>>({});
   const activeQuestionTimerRef = useRef<{ questionId: string; startedAtMs: number } | null>(null);
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -146,7 +149,7 @@ function TestRunner() {
         const row: AttemptRow = {
           id: existing.id,
           started_at: existing.started_at,
-          answers: (existing.answers as Record<string, number>) ?? {},
+          answers: (existing.answers as Record<string, ExamAnswer>) ?? {},
           examMode: existingMode,
           negativeMarking:
             existing.negative_marking && existing.negative_marking !== "none"
@@ -274,8 +277,21 @@ function TestRunner() {
       submittedRef.current = true;
       setSubmitting(true);
       try {
+        const sanitizedAnswers: Record<string, ExamAnswer> = {};
+        for (const [qId, val] of Object.entries(answers)) {
+          if (typeof val === "number") {
+            sanitizedAnswers[qId] = val;
+          } else if (typeof val === "string" && isValidNatAnswerString(val)) {
+            sanitizedAnswers[qId] = val.trim();
+          }
+        }
         await submit({
-          data: { attemptId: attempt.id, answers, examMode: attempt.examMode, questionTimes },
+          data: {
+            attemptId: attempt.id,
+            answers: sanitizedAnswers,
+            examMode: attempt.examMode,
+            questionTimes,
+          },
         });
         if (auto) toast.info("Time is up — your test was submitted.");
         navigate({ to: "/results/$attemptId", params: { attemptId: attempt.id } });
@@ -311,7 +327,7 @@ function TestRunner() {
     }
   }, [activeMode, secondsLeft, attempt, handleSubmit]);
 
-  async function persistAnswers(next: Record<string, number>) {
+  async function persistAnswers(next: Record<string, ExamAnswer>) {
     latestAnswersRef.current = next;
     setAnswers(next);
     if (!attempt) return;
@@ -337,6 +353,31 @@ function TestRunner() {
       return;
     }
     await persistAnswers({ ...answers, [questionId]: optionIndex });
+  }
+
+  function updateNatDraft(questionId: string, raw: string) {
+    const trimmed = raw.trim();
+    const next = { ...answers };
+    if (!trimmed) {
+      delete next[questionId];
+    } else {
+      next[questionId] = raw;
+    }
+    latestAnswersRef.current = next;
+    setAnswers(next);
+  }
+
+  async function flushNatAnswer(questionId: string) {
+    if (!attempt) return;
+    const val = latestAnswersRef.current[questionId];
+    if (typeof val === "string" && !isValidNatAnswerString(val)) return;
+    const { error } = await supabase
+      .from("attempts")
+      .update({ answers: latestAnswersRef.current })
+      .eq("id", attempt.id);
+    if (error) {
+      toast.error("Could not save your response. Please try again.");
+    }
   }
 
   const question = questions[current];
@@ -501,40 +542,54 @@ function TestRunner() {
               ) : null}
 
               <div className="mt-6 space-y-2.5">
-                {(question?.options ?? []).map((option, index) => {
-                  const selected = question && answers[question.id] === index;
-                  return (
-                    <button
-                      key={index}
-                      type="button"
-                      aria-pressed={Boolean(selected)}
-                      onClick={() => question && chooseOption(question.id, index)}
-                      className={
-                        selected
-                          ? "flex w-full min-w-0 items-center gap-3 rounded-lg border border-accent bg-accent-soft px-3.5 py-3 text-left sm:px-4"
-                          : "flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-background px-3.5 py-3 text-left transition-colors hover:bg-secondary sm:px-4"
-                      }
-                    >
-                      <span
-                        className={
-                          selected
-                            ? "grid size-6 shrink-0 place-items-center rounded-full bg-accent font-mono text-xs text-accent-foreground"
-                            : "grid size-6 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-muted-foreground"
-                        }
-                      >
-                        {OPTION_LETTERS[index]}
-                      </span>
-                      <span className="min-w-0 flex-1 break-words text-sm">
-                        <FormattedOptionText option={option} />
-                      </span>
-                    </button>
-                  );
-                })}
-                {(question?.options.length ?? 0) === 0 ? (
-                  <p className="text-sm text-muted-foreground">
-                    This question has no options yet — ask your admin to finish reviewing the paper.
-                  </p>
-                ) : null}
+                {question?.questionType === "nat" ? (
+                  <NatAnswerInput
+                    id={`nat-${question.id}`}
+                    value={
+                      typeof answers[question.id] === "string" ? String(answers[question.id]) : ""
+                    }
+                    onChange={(nextVal) => updateNatDraft(question.id, nextVal)}
+                    onBlur={() => void flushNatAnswer(question.id)}
+                  />
+                ) : (
+                  <>
+                    {(question?.options ?? []).map((option, index) => {
+                      const selected = question && answers[question.id] === index;
+                      return (
+                        <button
+                          key={index}
+                          type="button"
+                          aria-pressed={Boolean(selected)}
+                          onClick={() => question && chooseOption(question.id, index)}
+                          className={
+                            selected
+                              ? "flex w-full min-w-0 items-center gap-3 rounded-lg border border-accent bg-accent-soft px-3.5 py-3 text-left sm:px-4"
+                              : "flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-background px-3.5 py-3 text-left transition-colors hover:bg-secondary sm:px-4"
+                          }
+                        >
+                          <span
+                            className={
+                              selected
+                                ? "grid size-6 shrink-0 place-items-center rounded-full bg-accent font-mono text-xs text-accent-foreground"
+                                : "grid size-6 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-muted-foreground"
+                            }
+                          >
+                            {OPTION_LETTERS[index]}
+                          </span>
+                          <span className="min-w-0 flex-1 break-words text-sm">
+                            <FormattedOptionText option={option} />
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {(question?.options.length ?? 0) === 0 ? (
+                      <p className="text-sm text-muted-foreground">
+                        This question has no options yet — ask your admin to finish reviewing the
+                        paper.
+                      </p>
+                    ) : null}
+                  </>
+                )}
               </div>
 
               <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-5">

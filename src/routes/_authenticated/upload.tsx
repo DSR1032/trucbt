@@ -11,7 +11,12 @@ import { NegativeMarkingSelect } from "@/components/NegativeMarkingSelect";
 import { PageViewer } from "@/components/PageViewer";
 import { FormattedOptionsPicker, QuestionTextEditor } from "@/components/QuestionEditorFields";
 import { QuestionOptionsEditor } from "@/components/QuestionOptionsEditor";
-import { isMissingColumnError, type NegativeMarkingMode } from "@/lib/scoring";
+import {
+  hasGradingKey,
+  isMissingColumnError,
+  normalizeNatRangeForSave,
+  type NegativeMarkingMode,
+} from "@/lib/scoring";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -66,7 +71,7 @@ function UploadPage() {
   const [viewerPage, setViewerPage] = useState<number | null | undefined>(undefined);
 
   async function runChunks(
-    chunks: Array<{ pages?: string[]; text?: string }>,
+    chunks: Array<{ pages?: string[]; pageNumbers?: number[]; text?: string }>,
     label: (i: number) => string,
   ) {
     const all: ExtractedQuestion[] = [];
@@ -90,7 +95,14 @@ function UploadPage() {
       setQuestions(dedupeQuestions([...all]));
     }
     setProgress(null);
-    const final = dedupeQuestions(all);
+    const final = dedupeQuestions(all).map((q) => {
+      if (q.questionType === "nat") {
+        const formatted = formatOcrQuestionForStorage(q.text, []);
+        return { ...q, text: formatted.text, options: [] };
+      }
+      const formatted = formatOcrQuestionForStorage(q.text, q.options);
+      return { ...q, text: formatted.text, options: formatted.options };
+    });
     setQuestions(final);
     setStatus(
       `${final.length} questions found.${failed ? ` ${failed} part(s) could not be read — add any missing questions after saving.` : ""} Review them below.`,
@@ -155,8 +167,14 @@ function UploadPage() {
         const pages = await renderPdfPages(file);
         if (pages.length === 0) throw new Error("That PDF has no readable pages.");
         setPageImages(Object.fromEntries(pages.map((img, i) => [i + 1, img])));
-        const chunks: Array<{ pages: string[] }> = [];
-        for (let i = 0; i < pages.length; i += 2) chunks.push({ pages: pages.slice(i, i + 2) });
+        const chunks: Array<{ pages: string[]; pageNumbers: number[] }> = [];
+        for (let i = 0; i < pages.length; i += 2) {
+          const slice = pages.slice(i, i + 2);
+          chunks.push({
+            pages: slice,
+            pageNumbers: slice.map((_, idx) => i + idx + 1),
+          });
+        }
         await runChunks(chunks, (i) => {
           const start = i * 2 + 1;
           const end = Math.min(start + 1, pages.length);
@@ -248,16 +266,40 @@ function UploadPage() {
       }
       if (!paper) throw new Error("Could not save the paper.");
 
-      const rows = questions.map((q, index) => ({
-        paper_id: paper.id,
-        position: index + 1,
-        text: q.text,
-        options: q.options,
-        correct_index: q.correctIndex,
-        marks: q.marks,
-        ocr_confidence: q.confidence,
-        source_page: q.page ?? null,
-      }));
+      const rows = questions.map((q, index) => {
+        if (q.questionType === "nat") {
+          const range = normalizeNatRangeForSave(q.natAnswerMin, q.natAnswerMax);
+          if (!range.valid) {
+            throw new Error(`Q${index + 1}: NAT minimum cannot exceed maximum.`);
+          }
+          return {
+            paper_id: paper.id,
+            position: index + 1,
+            text: q.text,
+            options: [],
+            correct_index: null,
+            question_type: "nat" as const,
+            nat_answer_min: range.min,
+            nat_answer_max: range.max,
+            marks: q.marks,
+            ocr_confidence: q.confidence,
+            source_page: q.page ?? null,
+          };
+        }
+        return {
+          paper_id: paper.id,
+          position: index + 1,
+          text: q.text,
+          options: q.options,
+          correct_index: q.correctIndex,
+          question_type: "mcq" as const,
+          nat_answer_min: null,
+          nat_answer_max: null,
+          marks: q.marks,
+          ocr_confidence: q.confidence,
+          source_page: q.page ?? null,
+        };
+      });
       if (rows.length > 0) {
         const { error: insertError } = await supabase.from("questions").insert(rows);
         if (insertError) throw insertError;
@@ -355,7 +397,7 @@ function UploadPage() {
                   />
                 </div>
                 <p className="mt-2 font-mono text-[11px] text-muted-foreground">
-                  PDFs up to 60 pages, read 2 pages at a time.
+                  PDFs up to 80 pages, read 2 pages at a time.
                 </p>
                 <Button className="mt-3 w-full" disabled={!file || busy} onClick={handleExtract}>
                   {busy ? "Working…" : "Extract questions"}
@@ -546,9 +588,30 @@ function UploadPage() {
                             <QuestionOptionsEditor
                               options={question.options}
                               correctIndex={question.correctIndex}
+                              questionType={question.questionType}
+                              natAnswerMin={question.natAnswerMin}
+                              natAnswerMax={question.natAnswerMax}
                               onChangeOptions={(next) => updateQuestion(index, { options: next })}
                               onChangeCorrectIndex={(optionIndex) =>
                                 updateQuestion(index, { correctIndex: optionIndex })
+                              }
+                              onChangeQuestionType={(nextType) =>
+                                updateQuestion(index, {
+                                  questionType: nextType,
+                                  ...(nextType === "nat"
+                                    ? { options: [], correctIndex: null }
+                                    : {
+                                        options:
+                                          question.options.length > 0
+                                            ? question.options
+                                            : ["", "", "", ""],
+                                        natAnswerMin: null,
+                                        natAnswerMax: null,
+                                      }),
+                                })
+                              }
+                              onChangeNatRange={(min, max) =>
+                                updateQuestion(index, { natAnswerMin: min, natAnswerMax: max })
                               }
                             />
                           </>
@@ -570,16 +633,31 @@ function UploadPage() {
                             <FormattedOptionsPicker
                               options={question.options}
                               correctIndex={question.correctIndex}
+                              questionType={question.questionType}
+                              natAnswerMin={question.natAnswerMin}
+                              natAnswerMax={question.natAnswerMax}
                               onChangeCorrectIndex={(optionIndex) =>
                                 updateQuestion(index, { correctIndex: optionIndex })
+                              }
+                              onChangeNatRange={(min, max) =>
+                                updateQuestion(index, { natAnswerMin: min, natAnswerMax: max })
                               }
                             />
                           </>
                         )}
 
-                        {question.correctIndex === null ? (
+                        {!hasGradingKey({
+                          id: String(index),
+                          marks: question.marks,
+                          correct_index: question.correctIndex,
+                          question_type: question.questionType,
+                          nat_answer_min: question.natAnswerMin,
+                          nat_answer_max: question.natAnswerMax,
+                        }) ? (
                           <p className="mt-3 font-mono text-[11px] text-warning">
-                            Pick the correct option — unanswered questions score zero.
+                            {question.questionType === "nat"
+                              ? "Set the accepted numerical answer range — unkeyed questions are ungraded."
+                              : "Pick the correct option — unanswered questions score zero."}
                           </p>
                         ) : null}
                       </div>

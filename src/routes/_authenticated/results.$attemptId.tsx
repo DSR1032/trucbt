@@ -6,6 +6,7 @@ import { Check, Clock, X } from "lucide-react";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
 import { FormattedOptionText, FormattedQuestion } from "@/components/FormattedQuestion";
+import { NatResultComparison } from "@/components/NatAnswerInput";
 import { PageViewer } from "@/components/PageViewer";
 import { Button } from "@/components/ui/button";
 import { loadLocalQuestionTimes, summarizeAttemptQuestionTimings } from "@/lib/analytics";
@@ -272,68 +273,77 @@ function ResultsPage() {
                         </div>
 
                         <div className="mt-4 space-y-2">
-                          {item.options.map((option, index) => {
-                            const isSelected = item.givenIndex === index;
-                            const isCorrect =
-                              item.correctIndex !== null && item.correctIndex === index;
-                            const isWrongChoice =
-                              isSelected && item.correctIndex !== null && !isCorrect;
+                          {item.questionType === "nat" ? (
+                            <NatResultComparison
+                              givenAnswer={item.givenAnswer}
+                              natAnswerMin={item.natAnswerMin}
+                              natAnswerMax={item.natAnswerMax}
+                            />
+                          ) : (
+                            item.options.map((option, index) => {
+                              const isSelected =
+                                typeof item.givenAnswer === "number" && item.givenAnswer === index;
+                              const isCorrect =
+                                item.correctIndex !== null && item.correctIndex === index;
+                              const isWrongChoice =
+                                isSelected && item.correctIndex !== null && !isCorrect;
 
-                            const containerClass = isCorrect
-                              ? "border-accent bg-accent-soft"
-                              : isWrongChoice
-                                ? "border-destructive bg-destructive-soft"
-                                : isSelected
-                                  ? "border-primary bg-secondary/60"
-                                  : "border-border bg-background";
+                              const containerClass = isCorrect
+                                ? "border-accent bg-accent-soft"
+                                : isWrongChoice
+                                  ? "border-destructive bg-destructive-soft"
+                                  : isSelected
+                                    ? "border-primary bg-secondary/60"
+                                    : "border-border bg-background";
 
-                            const letterClass = isCorrect
-                              ? "bg-accent text-accent-foreground"
-                              : isWrongChoice
-                                ? "bg-destructive text-destructive-foreground"
-                                : "border border-border text-muted-foreground";
+                              const letterClass = isCorrect
+                                ? "bg-accent text-accent-foreground"
+                                : isWrongChoice
+                                  ? "bg-destructive text-destructive-foreground"
+                                  : "border border-border text-muted-foreground";
 
-                            return (
-                              <div
-                                key={index}
-                                className={`flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-sm ${containerClass}`}
-                              >
-                                <div className="flex min-w-0 flex-1 items-center gap-3">
-                                  <span
-                                    className={`grid size-6 shrink-0 place-items-center rounded-full font-mono text-xs ${letterClass}`}
-                                  >
-                                    {isCorrect ? (
-                                      <Check className="size-3.5" aria-hidden="true" />
-                                    ) : isWrongChoice ? (
-                                      <X className="size-3.5" aria-hidden="true" />
-                                    ) : (
-                                      OPTION_LETTERS[index]
-                                    )}
-                                  </span>
-                                  <span className="min-w-0 flex-1 break-words">
-                                    <FormattedOptionText option={option} />
-                                  </span>
+                              return (
+                                <div
+                                  key={index}
+                                  className={`flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-sm ${containerClass}`}
+                                >
+                                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                                    <span
+                                      className={`grid size-6 shrink-0 place-items-center rounded-full font-mono text-xs ${letterClass}`}
+                                    >
+                                      {isCorrect ? (
+                                        <Check className="size-3.5" aria-hidden="true" />
+                                      ) : isWrongChoice ? (
+                                        <X className="size-3.5" aria-hidden="true" />
+                                      ) : (
+                                        OPTION_LETTERS[index]
+                                      )}
+                                    </span>
+                                    <span className="min-w-0 flex-1 break-words">
+                                      <FormattedOptionText option={option} />
+                                    </span>
+                                  </div>
+                                  {isCorrect && isSelected ? (
+                                    <span className="font-mono text-[11px] font-medium text-accent">
+                                      Your answer · Correct
+                                    </span>
+                                  ) : isCorrect ? (
+                                    <span className="font-mono text-[11px] font-medium text-accent">
+                                      Correct answer
+                                    </span>
+                                  ) : isWrongChoice ? (
+                                    <span className="font-mono text-[11px] font-medium text-destructive">
+                                      Your answer
+                                    </span>
+                                  ) : isSelected ? (
+                                    <span className="font-mono text-[11px] text-muted-foreground">
+                                      Your answer
+                                    </span>
+                                  ) : null}
                                 </div>
-                                {isCorrect && isSelected ? (
-                                  <span className="font-mono text-[11px] font-medium text-accent">
-                                    Your answer · Correct
-                                  </span>
-                                ) : isCorrect ? (
-                                  <span className="font-mono text-[11px] font-medium text-accent">
-                                    Correct answer
-                                  </span>
-                                ) : isWrongChoice ? (
-                                  <span className="font-mono text-[11px] font-medium text-destructive">
-                                    Your answer
-                                  </span>
-                                ) : isSelected ? (
-                                  <span className="font-mono text-[11px] text-muted-foreground">
-                                    Your answer
-                                  </span>
-                                ) : null}
-                              </div>
-                            );
-                          })}
+                              );
+                            })
+                          )}
                         </div>
                       </article>
                     );

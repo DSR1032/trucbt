@@ -7,7 +7,9 @@ export function htmlToText(html: string): string {
     .filter((t) => t.length > 200 && /[{[]/.test(t) && /question|option|choice|answer/i.test(t))
     .join("\n")
     .slice(0, 200000);
-  doc.querySelectorAll("script, style, noscript, svg, iframe, head, button, nav, footer").forEach((el) => el.remove());
+  doc
+    .querySelectorAll("script, style, noscript, svg, iframe, head, button, nav, footer")
+    .forEach((el) => el.remove());
   const bodyText = extractBody(doc);
   if (bodyText.length < 300 && embedded) {
     return `${bodyText}\n${embedded.replace(/\\n/g, "\n").replace(/\\u003c[^>]*?\\u003e|<[^>]+>/g, " ")}`.trim();
@@ -16,7 +18,6 @@ export function htmlToText(html: string): string {
 }
 
 function extractBody(doc: Document): string {
-
   // Make option inputs visible as text (labels often sit next to radio buttons).
   doc.querySelectorAll("input[type=radio], input[type=checkbox]").forEach((el) => {
     el.replaceWith(doc.createTextNode(" ( ) "));
@@ -26,9 +27,11 @@ function extractBody(doc: Document): string {
     if (alt) el.replaceWith(doc.createTextNode(` [image: ${alt}] `));
   });
   // Block-level elements become line breaks so structure survives.
-  doc.querySelectorAll("br, p, div, li, tr, h1, h2, h3, h4, h5, h6, label, td, section, article").forEach((el) => {
-    el.append(doc.createTextNode("\n"));
-  });
+  doc
+    .querySelectorAll("br, p, div, li, tr, h1, h2, h3, h4, h5, h6, label, td, section, article")
+    .forEach((el) => {
+      el.append(doc.createTextNode("\n"));
+    });
 
   const text = (doc.body?.textContent ?? "")
     .replace(/[ \t\u00a0]+/g, " ")
@@ -57,7 +60,10 @@ export function chunkText(text: string, maxChars = 12000): string[] {
 export function dedupeQuestions<T extends { text: string }>(items: T[]): T[] {
   const seen = new Set<string>();
   return items.filter((q) => {
-    const key = q.text.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 160);
+    const key = q.text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "")
+      .slice(0, 160);
     if (!key || seen.has(key)) return false;
     seen.add(key);
     return true;

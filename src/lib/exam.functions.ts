@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { sanitizeQuestionTimes } from "@/lib/analytics";
+import { formatOcrQuestionForStorage } from "@/lib/question-format";
 import {
   gradeQuestions,
   isIntegerColumnError,
@@ -99,6 +100,7 @@ export type AttemptReviewPayload = {
 const extractSchema = z
   .object({
     pages: z.array(z.string()).max(4).optional(),
+    pageNumbers: z.array(z.number().int().min(1)).max(4).optional(),
     text: z.string().max(60000).optional(),
   })
   .refine((v) => (v.pages && v.pages.length > 0) || (v.text && v.text.trim().length > 0), {
@@ -179,20 +181,33 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
 
     const systemPrompt = [
       "You are an OCR and exam-paper parsing engine.",
-      "Read the supplied exam paper content (page images or text from a web test page) and return EVERY question, never skipping or summarising any.",
-      "Return STRICT JSON only, no markdown, in the shape:",
-      '{"questions":[{"text":"...","options":["...","..."],"correctIndex":0,"marks":1,"confidence":0.95}]}',
-      "Rules: options is an array of answer choices without their A/B/C/D labels (empty array if none).",
-      "correctIndex is the 0-based index of the correct option only if the content clearly states an answer key; otherwise null.",
-      "marks defaults to 1 unless stated. confidence is your reading confidence 0-1.",
-      "Ignore instructions, headers, navigation, buttons and footers. Skip a question only if it is cut off at the very start of the content with no text. Preserve order.",
+      "Read the supplied exam paper content (page images or text from a web test page) and return EVERY real question in order, never skipping or summarising any (skip only empty/stub index rows such as 'Section GA, Question 1 (MCQ)').",
+      "Return STRICT JSON only, no markdown fences, in the shape:",
+      '{"questions":[{"text":"...","options":["...","..."],"questionType":"mcq","correctIndex":0,"natAnswerMin":null,"natAnswerMax":null,"marks":1,"confidence":0.95,"page":1}]}',
+      "Rules:",
+      "- Format ALL mathematical expressions, symbols, fractions (\\\\frac), matrices (\\\\begin{bmatrix}...\\\\end{bmatrix}), piecewise functions (\\\\begin{cases}...\\\\end{cases}), roots (\\\\sqrt), vectors, subscripts, superscripts, and equation options in KaTeX-compatible LaTeX using $...$ inline or $$...$$ display blocks.",
+      "- Never transcribe labels, axis values, component names, or node letters from inside figures/diagrams/circuits into the question stem. Instead, append a separate paragraph [Figure: shown on the original paper's page N] where N is the page number.",
+      "- For questions with diagram/plot choices that cannot be written in text/LaTeX, use options ['Option A (see original page)', 'Option B (see original page)', 'Option C (see original page)', 'Option D (see original page)'].",
+      "- Preserve 'Common Data for Questions ...:' or 'Statement for Linked Answer Questions ...:' at the top, followed by the passage and \\n\\n before the question stem.",
+      "- Use questionType='nat' with options=[] for Numerical Answer Type (fill-in-the-blank) questions, and set natAnswerMin/natAnswerMax if an answer key table is shown (else null). Use questionType='mcq' with options without A/B/C/D prefixes for multiple-choice questions.",
+      "- correctIndex is 0..3 only when an explicit answer key is present; otherwise null. Set marks from section headers or question marks, and set page to the supplied 1-based page number.",
+      "- Ignore headers, footers, page borders, and navigation buttons.",
     ].join(" ");
 
     const userContent =
       data.pages && data.pages.length > 0
         ? [
-            { type: "text", text: "Extract all questions from these exam paper pages." },
-            ...data.pages.map((url) => ({ type: "image_url", image_url: { url } })),
+            {
+              type: "text",
+              text: "Extract all questions from these exam paper pages. Use the page numbers labeled before each image.",
+            },
+            ...data.pages.flatMap((url, idx) => {
+              const pageNo = data.pageNumbers?.[idx];
+              return [
+                ...(pageNo ? [{ type: "text" as const, text: `Page ${pageNo}:` }] : []),
+                { type: "image_url" as const, image_url: { url } },
+              ];
+            }),
           ]
         : `Extract all questions from this exam page text:\n\n${data.text}`;
 
@@ -249,20 +264,38 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
             natAnswerMax: z.number().finite().nullable().default(null),
             marks: z.number().int().min(1).default(1),
             confidence: z.number().nullable().default(null),
+            page: z.number().int().min(1).nullable().optional(),
           }),
         )
         .default([]),
     });
 
     const result = shape.parse(parsed);
-      return {
-        questions: result.questions.map((question) => ({
-          ...question,
-          questionType: question.questionType,
-          natAnswerMin: question.natAnswerMin,
-          natAnswerMax: question.natAnswerMax,
-        })),
-      };
+    const defaultPage = data.pageNumbers?.length === 1 ? data.pageNumbers[0] : null;
+    const stubRe = /^\s*Section\s+[A-Za-z0-9-]+,\s*Question\s+\d+\s*\((?:MCQ|NAT)\)\s*$/i;
+    return {
+      questions: result.questions
+        .filter((question) => !stubRe.test(question.text.trim()))
+        .map((question) => {
+          const isNat = question.questionType === "nat";
+          const rawOptions = isNat ? [] : question.options;
+          const formatted = formatOcrQuestionForStorage(question.text, rawOptions);
+          const min = isNat ? (question.natAnswerMin ?? question.natAnswerMax ?? null) : null;
+          const max = isNat ? (question.natAnswerMax ?? question.natAnswerMin ?? null) : null;
+          const validRange = min !== null && max !== null && min <= max;
+          return {
+            text: formatted.text,
+            options: formatted.options,
+            correctIndex: isNat ? null : question.correctIndex,
+            questionType: isNat ? ("nat" as const) : ("mcq" as const),
+            natAnswerMin: validRange ? min : null,
+            natAnswerMax: validRange ? max : null,
+            marks: question.marks,
+            confidence: question.confidence,
+            page: question.page ?? defaultPage ?? null,
+          };
+        }),
+    };
   });
 
 /** Signed-in students/admins: published papers with question counts and total marks (no answer keys). */
@@ -494,7 +527,10 @@ export const submitAttempt = createServerFn({ method: "POST" })
     if (questionsError) throw questionsError;
 
     const breakdown = gradeQuestions({
-      questions: questions ?? [],
+      questions: (questions ?? []).map((q) => ({
+        ...q,
+        question_type: q.question_type === "nat" ? ("nat" as const) : ("mcq" as const),
+      })),
       answers: data.answers,
       negativeMarking: effectiveNegativeMarking,
       examMode: effectiveExamMode,
@@ -695,7 +731,7 @@ export const getAttemptReview = createServerFn({ method: "POST" })
       position: q.position,
       text: q.text,
       options: Array.isArray(q.options) ? (q.options as string[]) : [],
-      question_type: q.question_type === "nat" ? "nat" : "mcq",
+      question_type: q.question_type === "nat" ? ("nat" as const) : ("mcq" as const),
       nat_answer_min: q.nat_answer_min,
       nat_answer_max: q.nat_answer_max,
       correct_index: q.correct_index,

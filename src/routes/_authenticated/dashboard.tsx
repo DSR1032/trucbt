@@ -19,6 +19,7 @@ import {
 import {
   formatScore,
   getNegativeMarkingLabel,
+  hasGradingKey,
   isMissingColumnError,
   normalizeExamMode,
   normalizeNegativeMarking,
@@ -168,7 +169,7 @@ function AdminDashboard() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("questions")
-        .select("paper_id, verified, correct_index");
+        .select("paper_id, verified, correct_index, question_type, nat_answer_min, nat_answer_max");
       if (error) throw error;
       return data ?? [];
     },
@@ -180,7 +181,18 @@ function AdminDashboard() {
       const entry = map.get(row.paper_id) ?? { total: 0, verified: 0, missingAnswer: 0 };
       entry.total += 1;
       if (row.verified) entry.verified += 1;
-      if (row.correct_index === null) entry.missingAnswer += 1;
+      if (
+        !hasGradingKey({
+          id: "",
+          marks: 1,
+          correct_index: row.correct_index,
+          question_type: row.question_type === "nat" ? "nat" : "mcq",
+          nat_answer_min: row.nat_answer_min,
+          nat_answer_max: row.nat_answer_max,
+        })
+      ) {
+        entry.missingAnswer += 1;
+      }
       map.set(row.paper_id, entry);
     }
     return map;

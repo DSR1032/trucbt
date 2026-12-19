@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import {
   Check,
   CheckCheck,
@@ -35,7 +36,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { splitFigureNotice } from "@/lib/format";
+import { copyPaperPages, listPapersWithAttachedPages } from "@/lib/admin.functions";
 import { formatOcrQuestionForStorage } from "@/lib/question-format";
+import { hasGradingKey, normalizeNatRangeForSave, type QuestionType } from "@/lib/scoring";
 
 export const Route = createFileRoute("/_authenticated/papers/$paperId")({
   head: () => ({
@@ -60,6 +63,9 @@ type EditableQuestion = {
   text: string;
   options: string[];
   correct_index: number | null;
+  question_type: QuestionType;
+  nat_answer_min: number | null;
+  nat_answer_max: number | null;
   marks: number;
   verified: boolean;
   source_page: number | null;
@@ -73,6 +79,9 @@ function toEditable(q: {
   text: string;
   options: unknown;
   correct_index: number | null;
+  question_type?: string | null;
+  nat_answer_min?: number | null;
+  nat_answer_max?: number | null;
   marks: number;
   verified: boolean;
   source_page: number | null;
@@ -83,6 +92,9 @@ function toEditable(q: {
     text: q.text,
     options: Array.isArray(q.options) ? (q.options as string[]) : [],
     correct_index: q.correct_index,
+    question_type: q.question_type === "nat" ? "nat" : "mcq",
+    nat_answer_min: q.nat_answer_min ?? null,
+    nat_answer_max: q.nat_answer_max ?? null,
     marks: q.marks,
     verified: q.verified,
     source_page: q.source_page,
@@ -94,6 +106,9 @@ function isQuestionDirty(current: EditableQuestion, saved: EditableQuestion | un
   if (
     current.text !== saved.text ||
     current.correct_index !== saved.correct_index ||
+    current.question_type !== saved.question_type ||
+    current.nat_answer_min !== saved.nat_answer_min ||
+    current.nat_answer_max !== saved.nat_answer_max ||
     current.marks !== saved.marks ||
     current.source_page !== saved.source_page ||
     current.position !== saved.position
@@ -110,7 +125,7 @@ function matchesReviewFilter(row: EditableQuestion, filter: ReviewFilter): boole
     case "verified":
       return row.verified;
     case "missing_key":
-      return row.correct_index === null;
+      return !hasGradingKey(row);
     case "all":
       return true;
   }
@@ -118,7 +133,7 @@ function matchesReviewFilter(row: EditableQuestion, filter: ReviewFilter): boole
 
 function getJumpButtonClass(row: EditableQuestion, isDirty: boolean): string {
   const ring = isDirty ? " ring-2 ring-foreground/40" : "";
-  if (row.correct_index === null) {
+  if (!hasGradingKey(row)) {
     return `border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/20${ring}`;
   }
   if (row.verified) {
@@ -160,8 +175,56 @@ function PaperReview() {
     displayNumber: number;
   } | null>(null);
   const [publishWarningOpen, setPublishWarningOpen] = useState(false);
+  const [copySourceId, setCopySourceId] = useState("");
   const hydratedPaperRef = useRef<string | null>(null);
   const queryClient = useQueryClient();
+  const listPageSources = useServerFn(listPapersWithAttachedPages);
+  const copyPages = useServerFn(copyPaperPages);
+
+  const { data: attachedPageCount = null } = useQuery({
+    queryKey: ["paper-page-count", paperId],
+    enabled: role === "admin",
+    queryFn: async () => {
+      const { count, error } = await supabase
+        .from("paper_pages")
+        .select("page", { count: "exact", head: true })
+        .eq("paper_id", paperId);
+      if (error) throw error;
+      return count ?? 0;
+    },
+  });
+
+  const { data: pageSourceData } = useQuery({
+    queryKey: ["papers-with-attached-pages"],
+    enabled: role === "admin" && attachedPageCount === 0,
+    queryFn: () => listPageSources(),
+  });
+
+  const copyablePageSources = useMemo(
+    () => (pageSourceData?.papers ?? []).filter((p) => p.id !== paperId),
+    [pageSourceData, paperId],
+  );
+
+  async function handleCopyPagesFromSource() {
+    if (!copySourceId) return;
+    try {
+      setAttaching("Copying pages…");
+      const { copied } = await copyPages({
+        data: { sourcePaperId: copySourceId, targetPaperId: paperId },
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["paper-page-count", paperId] }),
+        queryClient.invalidateQueries({ queryKey: ["paper-page-list", paperId] }),
+        queryClient.invalidateQueries({ queryKey: ["paper-page", paperId] }),
+      ]);
+      toast.success(`Copied ${copied} original page(s) to this paper.`);
+      setCopySourceId("");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not copy original pages.");
+    } finally {
+      setAttaching(null);
+    }
+  }
 
   async function attachPdf(file: File) {
     try {
@@ -175,8 +238,12 @@ function PaperReview() {
           .insert({ paper_id: paperId, page: i + 1, image: pages[i] as string });
         if (error) throw error;
       }
-      await queryClient.invalidateQueries({ queryKey: ["paper-page-list", paperId] });
-      await queryClient.invalidateQueries({ queryKey: ["paper-page", paperId] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["paper-page-count", paperId] }),
+        queryClient.invalidateQueries({ queryKey: ["paper-page-list", paperId] }),
+        queryClient.invalidateQueries({ queryKey: ["paper-page", paperId] }),
+        queryClient.invalidateQueries({ queryKey: ["papers-with-attached-pages"] }),
+      ]);
       toast.success(`${pages.length} original pages attached.`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not attach the PDF.");
@@ -205,7 +272,9 @@ function PaperReview() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("questions")
-        .select("id, position, text, options, correct_index, marks, verified, source_page")
+        .select(
+          "id, position, text, options, correct_index, question_type, nat_answer_min, nat_answer_max, marks, verified, source_page",
+        )
         .eq("paper_id", paperId)
         .order("position", { ascending: true });
       if (error) throw error;
@@ -229,27 +298,63 @@ function PaperReview() {
     setRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...next } : row)));
   }
 
+  function buildSavePayload(row: EditableQuestion, displayNumber: number) {
+    if (row.question_type !== "nat") {
+      return {
+        text: row.text,
+        options: row.options,
+        correct_index: row.correct_index,
+        question_type: "mcq" as const,
+        nat_answer_min: null,
+        nat_answer_max: null,
+        marks: row.marks,
+        verified: true,
+        source_page: row.source_page,
+      };
+    }
+    const range = normalizeNatRangeForSave(row.nat_answer_min, row.nat_answer_max);
+    if (!range.valid) {
+      throw new Error(`Q${displayNumber}: NAT minimum cannot exceed maximum.`);
+    }
+    return {
+      text: row.text,
+      options: [],
+      correct_index: null,
+      question_type: "nat" as const,
+      nat_answer_min: range.min,
+      nat_answer_max: range.max,
+      marks: row.marks,
+      verified: true,
+      source_page: row.source_page,
+    };
+  }
+
   async function saveSingleQuestion(row: EditableQuestion, displayNumber: number) {
     if (!row.text.trim()) {
       toast.error(`Q${displayNumber} question text cannot be empty.`);
       return;
     }
-    const { error } = await supabase
-      .from("questions")
-      .update({
-        text: row.text,
-        options: row.options,
-        correct_index: row.correct_index,
-        marks: row.marks,
-        verified: true,
-        source_page: row.source_page,
-      })
-      .eq("id", row.id);
+    let payload: ReturnType<typeof buildSavePayload>;
+    try {
+      payload = buildSavePayload(row, displayNumber);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Invalid answer range.");
+      return;
+    }
+    const { error } = await supabase.from("questions").update(payload).eq("id", row.id);
     if (error) {
       toast.error(error.message);
       return;
     }
-    const savedRow: EditableQuestion = { ...row, verified: true };
+    const savedRow: EditableQuestion = {
+      ...row,
+      options: payload.options,
+      correct_index: payload.correct_index,
+      question_type: payload.question_type,
+      nat_answer_min: payload.nat_answer_min,
+      nat_answer_max: payload.nat_answer_max,
+      verified: true,
+    };
     setRows((prev) => prev.map((r) => (r.id === row.id ? savedRow : r)));
     setSavedById((prev) => ({ ...prev, [row.id]: savedRow }));
     setEditingIds((prev) => ({ ...prev, [row.id]: false }));
@@ -261,26 +366,34 @@ function PaperReview() {
   }
 
   async function saveQuestionList(targets: EditableQuestion[]) {
-    for (let i = 0; i < targets.length; i += 10) {
-      const chunk = targets.slice(i, i + 10);
+    const positionById = new Map(rows.map((r, i) => [r.id, i + 1]));
+    const payloads = targets.map((row) => ({
+      row,
+      payload: buildSavePayload(row, positionById.get(row.id) ?? row.position),
+    }));
+    for (let i = 0; i < payloads.length; i += 10) {
+      const chunk = payloads.slice(i, i + 10);
       await Promise.all(
-        chunk.map(async (row) => {
-          const { error } = await supabase
-            .from("questions")
-            .update({
-              text: row.text,
-              options: row.options,
-              correct_index: row.correct_index,
-              marks: row.marks,
-              verified: true,
-              source_page: row.source_page,
-            })
-            .eq("id", row.id);
+        chunk.map(async ({ row, payload }) => {
+          const { error } = await supabase.from("questions").update(payload).eq("id", row.id);
           if (error) throw error;
         }),
       );
     }
-    const updatedMap = new Map(targets.map((r) => [r.id, { ...r, verified: true }]));
+    const updatedMap = new Map(
+      payloads.map(({ row, payload }) => [
+        row.id,
+        {
+          ...row,
+          options: payload.options,
+          correct_index: payload.correct_index,
+          question_type: payload.question_type,
+          nat_answer_min: payload.nat_answer_min,
+          nat_answer_max: payload.nat_answer_max,
+          verified: true,
+        },
+      ]),
+    );
     setRows((prev) => prev.map((r) => updatedMap.get(r.id) ?? r));
     setSavedById((prev) => {
       const next = { ...prev };
@@ -317,7 +430,7 @@ function PaperReview() {
   }
 
   const verifiableUnverifiedCount = useMemo(
-    () => rows.filter((r) => !r.verified && r.correct_index !== null).length,
+    () => rows.filter((r) => !r.verified && hasGradingKey(r)).length,
     [rows],
   );
 
@@ -346,9 +459,9 @@ function PaperReview() {
   }
 
   async function handleVerifyRemaining() {
-    const dirtyWithKey = dirtyRows.filter((r) => r.correct_index !== null);
+    const dirtyWithKey = dirtyRows.filter((r) => hasGradingKey(r));
     const emptyDirtyIdx = rows.findIndex(
-      (r) => r.correct_index !== null && isQuestionDirty(r, savedById[r.id]) && !r.text.trim(),
+      (r) => hasGradingKey(r) && isQuestionDirty(r, savedById[r.id]) && !r.text.trim(),
     );
     if (emptyDirtyIdx !== -1) {
       toast.error(`Q${emptyDirtyIdx + 1} question text cannot be empty before saving.`);
@@ -363,7 +476,7 @@ function PaperReview() {
       }
 
       const remainingIds = rows
-        .filter((r) => !r.verified && r.correct_index !== null && !dirtyWithKeySet.has(r.id))
+        .filter((r) => !r.verified && hasGradingKey(r) && !dirtyWithKeySet.has(r.id))
         .map((r) => r.id);
 
       for (let i = 0; i < remainingIds.length; i += 100) {
@@ -391,7 +504,7 @@ function PaperReview() {
         queryClient.invalidateQueries({ queryKey: ["published-paper-summaries"] }),
       ]);
       const totalVerifiedNow = dirtyWithKey.length + remainingIds.length;
-      const skippedNoKey = rows.filter((r) => r.correct_index === null).length;
+      const skippedNoKey = rows.filter((r) => !hasGradingKey(r)).length;
       toast.success(
         skippedNoKey > 0
           ? `${totalVerifiedNow} question(s) verified. ${skippedNoKey} still missing an answer key.`
@@ -430,11 +543,16 @@ function PaperReview() {
           text: "",
           options: ["", "", "", ""],
           correct_index: null,
+          question_type: "mcq",
+          nat_answer_min: null,
+          nat_answer_max: null,
           marks: 1,
           verified: false,
           source_page: previousRow?.source_page ?? null,
         })
-        .select("id, position, text, options, correct_index, marks, verified, source_page")
+        .select(
+          "id, position, text, options, correct_index, question_type, nat_answer_min, nat_answer_max, marks, verified, source_page",
+        )
         .single();
       if (error) throw error;
 
@@ -538,7 +656,7 @@ function PaperReview() {
   async function togglePublish() {
     if (!paper) return;
     if (!paper.published) {
-      const missing = rows.filter((r) => r.correct_index === null).length;
+      const missing = rows.filter((r) => !hasGradingKey(r)).length;
       if (missing > 0) {
         toast.error(`${missing} question(s) still have no correct answer marked.`);
         return;
@@ -553,7 +671,7 @@ function PaperReview() {
 
   const verifiedCount = rows.filter((r) => r.verified).length;
   const unverifiedCount = rows.length - verifiedCount;
-  const missingKeyCount = rows.filter((r) => r.correct_index === null).length;
+  const missingKeyCount = rows.filter((r) => !hasGradingKey(r)).length;
 
   const indexedRows = useMemo(
     () => rows.map((row, index) => ({ row, displayNumber: index + 1 })),
@@ -617,7 +735,20 @@ function PaperReview() {
         <p className="label-eyebrow">Admin mode · Extraction review</p>
         <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
-            <h1 className="font-serif text-3xl tracking-tight">{paper?.title ?? "Paper"}</h1>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="font-serif text-3xl tracking-tight">{paper?.title ?? "Paper"}</h1>
+              {paper ? (
+                <span
+                  className={
+                    paper.published
+                      ? "rounded-full bg-accent-soft px-2.5 py-0.5 font-mono text-[11px] font-medium text-accent"
+                      : "rounded-full bg-warning-soft px-2.5 py-0.5 font-mono text-[11px] font-medium text-warning"
+                  }
+                >
+                  {paper.published ? "Published" : "Draft"}
+                </span>
+              ) : null}
+            </div>
             <p className="mt-1 font-mono text-xs text-muted-foreground">
               {rows.length} questions · {verifiedCount}/{rows.length} verified
               {missingKeyCount > 0 ? ` · ${missingKeyCount} missing key` : ""} ·{" "}
@@ -657,6 +788,40 @@ function PaperReview() {
             </Button>
           </div>
         </div>
+
+        {attachedPageCount === 0 && copyablePageSources.length > 0 ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3.5 py-2.5 text-xs">
+            <span className="text-muted-foreground">
+              No original pages attached here yet. Reuse pages from another paper or attach a PDF
+              above.
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Source paper to copy original pages from"
+                value={copySourceId}
+                onChange={(e) => setCopySourceId(e.target.value)}
+                className="h-8 rounded-md border border-input bg-background px-2.5 text-xs"
+                disabled={!!attaching}
+              >
+                <option value="">Choose paper…</option>
+                {copyablePageSources.map((src) => (
+                  <option key={src.id} value={src.id}>
+                    {src.title} ({src.pageCount} pages)
+                  </option>
+                ))}
+              </select>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!copySourceId || !!attaching}
+                onClick={() => void handleCopyPagesFromSource()}
+              >
+                {attaching === "Copying pages…" ? "Copying…" : "Copy pages"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
 
         <section className="panel mt-6 space-y-4 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -778,7 +943,7 @@ function PaperReview() {
                       type="button"
                       onClick={() => jumpToQuestion(row.id)}
                       aria-label={`Jump to question ${displayNumber}`}
-                      title={`Q${displayNumber}${row.correct_index === null ? " (Missing key)" : row.verified ? " (Verified)" : " (Needs review)"}${dirty ? " · Unsaved" : ""}`}
+                      title={`Q${displayNumber}${!hasGradingKey(row) ? " (Missing key)" : row.verified ? " (Verified)" : " (Needs review)"}${dirty ? " · Unsaved" : ""}`}
                       className={`h-8 rounded border font-mono text-xs tabular-nums transition-colors ${getJumpButtonClass(row, dirty)}`}
                     >
                       {displayNumber}
@@ -854,7 +1019,7 @@ function PaperReview() {
                         Unsaved
                       </span>
                     ) : null}
-                    {row.correct_index === null ? (
+                    {!hasGradingKey(row) ? (
                       <span className="rounded-full bg-destructive/10 px-2.5 py-0.5 text-[11px] font-medium text-destructive">
                         Missing key
                       </span>
@@ -925,9 +1090,27 @@ function PaperReview() {
                     <QuestionOptionsEditor
                       options={row.options}
                       correctIndex={row.correct_index}
+                      questionType={row.question_type}
+                      natAnswerMin={row.nat_answer_min}
+                      natAnswerMax={row.nat_answer_max}
                       onChangeOptions={(next) => patchRow(row.id, { options: next })}
                       onChangeCorrectIndex={(optionIndex) =>
                         patchRow(row.id, { correct_index: optionIndex })
+                      }
+                      onChangeQuestionType={(nextType) =>
+                        patchRow(row.id, {
+                          question_type: nextType,
+                          ...(nextType === "nat"
+                            ? { options: [], correct_index: null }
+                            : {
+                                options: row.options.length > 0 ? row.options : ["", "", "", ""],
+                                nat_answer_min: null,
+                                nat_answer_max: null,
+                              }),
+                        })
+                      }
+                      onChangeNatRange={(min, max) =>
+                        patchRow(row.id, { nat_answer_min: min, nat_answer_max: max })
                       }
                     />
                   </>
@@ -945,8 +1128,14 @@ function PaperReview() {
                     <FormattedOptionsPicker
                       options={row.options}
                       correctIndex={row.correct_index}
+                      questionType={row.question_type}
+                      natAnswerMin={row.nat_answer_min}
+                      natAnswerMax={row.nat_answer_max}
                       onChangeCorrectIndex={(optionIndex) =>
                         patchRow(row.id, { correct_index: optionIndex })
+                      }
+                      onChangeNatRange={(min, max) =>
+                        patchRow(row.id, { nat_answer_min: min, nat_answer_max: max })
                       }
                     />
                   </>

@@ -106,6 +106,40 @@ export type ExamScoreBreakdown = {
   resultsByQuestionId: Record<string, GradedQuestionResult>;
 };
 
+const NAT_NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+
+export function isValidNatAnswerString(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  return NAT_NUMBER_PATTERN.test(trimmed) && Number.isFinite(Number(trimmed));
+}
+
+export function formatNatRange(
+  min: number | null | undefined,
+  max: number | null | undefined,
+): string | null {
+  if (typeof min !== "number" || !Number.isFinite(min)) return null;
+  if (typeof max !== "number" || !Number.isFinite(max) || min > max) return null;
+  return min === max ? String(min) : `${min} to ${max}`;
+}
+
+export function normalizeNatRangeForSave(
+  min: number | null | undefined,
+  max: number | null | undefined,
+): { min: number | null; max: number | null; valid: boolean } {
+  const validMin = typeof min === "number" && Number.isFinite(min) ? min : null;
+  const validMax = typeof max === "number" && Number.isFinite(max) ? max : null;
+  if (validMin === null && validMax === null) {
+    return { min: null, max: null, valid: true };
+  }
+  const resolvedMin = validMin ?? validMax;
+  const resolvedMax = validMax ?? validMin;
+  if (resolvedMin === null || resolvedMax === null || resolvedMin > resolvedMax) {
+    return { min: resolvedMin, max: resolvedMax, valid: false };
+  }
+  return { min: resolvedMin, max: resolvedMax, valid: true };
+}
+
 export function hasGradingKey(question: GradableQuestion): boolean {
   if (question.question_type === "nat") {
     const min = question.nat_answer_min;

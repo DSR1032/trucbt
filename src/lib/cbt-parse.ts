@@ -304,7 +304,17 @@ function parseQuestionArray(html: string): StructuredCbt | null {
       questionType === "nat" ? (explicitMin ?? explicitMax ?? numericAnswer) : null;
     const natAnswerMax =
       questionType === "nat" ? (explicitMax ?? explicitMin ?? numericAnswer) : null;
-    const marks = id <= 20 ? 1 : 2;
+    const rawMarks = q["marks"];
+    const marks =
+      typeof rawMarks === "number" && Number.isFinite(rawMarks) && rawMarks >= 1
+        ? Math.round(rawMarks)
+        : items.length === 65
+          ? id <= 5 || (id >= 11 && id <= 35)
+            ? 1
+            : 2
+          : id <= 20
+            ? 1
+            : 2;
 
     const rawCombined = common ? `${common}\n\n${rawText.trim()}` : rawText.trim();
     if (common) commonCount += 1;

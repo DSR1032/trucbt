@@ -3,6 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { Calculator, Check, FileCode2, RotateCcw, Upload, X } from "lucide-react";
 import { AppHeader } from "@/components/AppHeader";
 import { FormattedOptionText, FormattedQuestion } from "@/components/FormattedQuestion";
+import { NatAnswerInput, NatResultComparison } from "@/components/NatAnswerInput";
 import { NegativeMarkingSelect } from "@/components/NegativeMarkingSelect";
 import { PageViewer } from "@/components/PageViewer";
 import { QuestionPalette } from "@/components/QuestionPalette";
@@ -37,6 +38,8 @@ import {
   formatScore,
   getNegativeMarkingLabel,
   gradeQuestions,
+  hasGradingKey,
+  type ExamAnswer,
   type ExamMode,
   type NegativeMarkingMode,
   type QuestionOutcome,
@@ -146,7 +149,7 @@ function QuickTestPage() {
 
   const [sessionQuestions, setSessionQuestions] = useState<QuickTestQuestion[]>([]);
   const [activeMinutes, setActiveMinutes] = useState(30);
-  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [answers, setAnswers] = useState<Record<string, ExamAnswer>>({});
   const [marked, setMarked] = useState<Record<string, boolean>>({});
   const [visited, setVisited] = useState<Record<string, boolean>>({});
   const [current, setCurrent] = useState(0);
@@ -297,6 +300,9 @@ function QuickTestPage() {
               id: q.id,
               marks: q.marks,
               correct_index: q.correctIndex,
+              question_type: q.questionType,
+              nat_answer_min: q.natAnswerMin,
+              nat_answer_max: q.natAnswerMax,
             })),
             answers,
             negativeMarking,
@@ -760,45 +766,67 @@ function QuickTestPage() {
                 </div>
 
                 <div className="mt-6 space-y-2.5">
-                  {(activeQuestion?.options ?? []).map((option, index) => {
-                    const selected = activeQuestion && answers[activeQuestion.id] === index;
-                    return (
-                      <button
-                        key={index}
-                        type="button"
-                        aria-pressed={Boolean(selected)}
-                        onClick={() => {
-                          if (!activeQuestion) return;
-                          setAnswers((prev) => {
-                            if (prev[activeQuestion.id] === index) {
-                              const next = { ...prev };
-                              delete next[activeQuestion.id];
-                              return next;
-                            }
-                            return { ...prev, [activeQuestion.id]: index };
-                          });
-                        }}
-                        className={
-                          selected
-                            ? "flex w-full min-w-0 items-center gap-3 rounded-lg border border-accent bg-accent-soft px-3.5 py-3 text-left sm:px-4"
-                            : "flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-background px-3.5 py-3 text-left transition-colors hover:bg-secondary sm:px-4"
-                        }
-                      >
-                        <span
+                  {activeQuestion?.questionType === "nat" ? (
+                    <NatAnswerInput
+                      id={`quick-nat-${activeQuestion.id}`}
+                      value={
+                        typeof answers[activeQuestion.id] === "string"
+                          ? String(answers[activeQuestion.id])
+                          : ""
+                      }
+                      onChange={(nextVal) =>
+                        setAnswers((prev) => {
+                          const next = { ...prev };
+                          if (!nextVal.trim()) {
+                            delete next[activeQuestion.id];
+                          } else {
+                            next[activeQuestion.id] = nextVal;
+                          }
+                          return next;
+                        })
+                      }
+                    />
+                  ) : (
+                    (activeQuestion?.options ?? []).map((option, index) => {
+                      const selected = activeQuestion && answers[activeQuestion.id] === index;
+                      return (
+                        <button
+                          key={index}
+                          type="button"
+                          aria-pressed={Boolean(selected)}
+                          onClick={() => {
+                            if (!activeQuestion) return;
+                            setAnswers((prev) => {
+                              if (prev[activeQuestion.id] === index) {
+                                const next = { ...prev };
+                                delete next[activeQuestion.id];
+                                return next;
+                              }
+                              return { ...prev, [activeQuestion.id]: index };
+                            });
+                          }}
                           className={
                             selected
-                              ? "grid size-6 shrink-0 place-items-center rounded-full bg-accent font-mono text-xs text-accent-foreground"
-                              : "grid size-6 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-muted-foreground"
+                              ? "flex w-full min-w-0 items-center gap-3 rounded-lg border border-accent bg-accent-soft px-3.5 py-3 text-left sm:px-4"
+                              : "flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-background px-3.5 py-3 text-left transition-colors hover:bg-secondary sm:px-4"
                           }
                         >
-                          {OPTION_LETTERS[index]}
-                        </span>
-                        <span className="min-w-0 flex-1 break-words text-sm">
-                          <FormattedOptionText option={option} />
-                        </span>
-                      </button>
-                    );
-                  })}
+                          <span
+                            className={
+                              selected
+                                ? "grid size-6 shrink-0 place-items-center rounded-full bg-accent font-mono text-xs text-accent-foreground"
+                                : "grid size-6 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-muted-foreground"
+                            }
+                          >
+                            {OPTION_LETTERS[index]}
+                          </span>
+                          <span className="min-w-0 flex-1 break-words text-sm">
+                            <FormattedOptionText option={option} />
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
 
                 <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-5">
@@ -1024,7 +1052,16 @@ function QuickTestPage() {
                 {filteredResultEntries.map(({ question: item, displayNumber, graded }) => {
                   const outcome = graded?.outcome ?? "unanswered";
                   const earnedMarks = graded?.earnedMarks ?? 0;
-                  const givenIndex = graded?.givenIndex ?? null;
+                  const givenAnswer = graded?.givenAnswer ?? null;
+                  const givenIndex = typeof givenAnswer === "number" ? givenAnswer : null;
+                  const hasKey = hasGradingKey({
+                    id: item.id,
+                    marks: item.marks,
+                    correct_index: item.correctIndex,
+                    question_type: item.questionType,
+                    nat_answer_min: item.natAnswerMin,
+                    nat_answer_max: item.natAnswerMax,
+                  });
                   return (
                     <div key={item.id} className="panel min-w-0 p-5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1057,55 +1094,67 @@ function QuickTestPage() {
                       </div>
 
                       <div className="mt-4 space-y-2">
-                        {item.options.map((option, optIndex) => {
-                          const isCorrectOption = item.correctIndex === optIndex;
-                          const isSelectedOption = givenIndex === optIndex;
-                          const isWrongSelected =
-                            isSelectedOption && !isCorrectOption && outcome === "incorrect";
+                        {item.questionType === "nat" ? (
+                          <NatResultComparison
+                            givenAnswer={givenAnswer}
+                            natAnswerMin={item.natAnswerMin}
+                            natAnswerMax={item.natAnswerMax}
+                            emptyKeyLabel="Unknown key"
+                          />
+                        ) : (
+                          item.options.map((option, optIndex) => {
+                            const isCorrectOption = item.correctIndex === optIndex;
+                            const isSelectedOption = givenIndex === optIndex;
+                            const isWrongSelected =
+                              isSelectedOption && !isCorrectOption && outcome === "incorrect";
 
-                          const rowStyle = isCorrectOption
-                            ? "border-accent bg-accent-soft"
-                            : isWrongSelected
-                              ? "border-destructive/50 bg-destructive/10"
-                              : isSelectedOption
-                                ? "border-border bg-secondary/70"
-                                : "border-border bg-background";
+                            const rowStyle = isCorrectOption
+                              ? "border-accent bg-accent-soft"
+                              : isWrongSelected
+                                ? "border-destructive/50 bg-destructive/10"
+                                : isSelectedOption
+                                  ? "border-border bg-secondary/70"
+                                  : "border-border bg-background";
 
-                          return (
-                            <div
-                              key={optIndex}
-                              className={`flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-sm ${rowStyle}`}
-                            >
-                              <div className="flex min-w-0 items-center gap-3">
-                                <span className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-background font-mono text-xs text-muted-foreground">
-                                  {OPTION_LETTERS[optIndex]}
-                                </span>
-                                <span className="min-w-0 break-words">
-                                  <FormattedOptionText option={option} />
-                                </span>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
-                                {isSelectedOption ? (
-                                  <span className="inline-flex items-center gap-1 text-foreground">
-                                    {isWrongSelected ? (
-                                      <X className="size-3.5 text-destructive" aria-hidden="true" />
-                                    ) : null}
-                                    Your answer
+                            return (
+                              <div
+                                key={optIndex}
+                                className={`flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-sm ${rowStyle}`}
+                              >
+                                <div className="flex min-w-0 items-center gap-3">
+                                  <span className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-background font-mono text-xs text-muted-foreground">
+                                    {OPTION_LETTERS[optIndex]}
                                   </span>
-                                ) : null}
-                                {isCorrectOption ? (
-                                  <span className="inline-flex items-center gap-1 font-medium text-accent">
-                                    <Check className="size-3.5" aria-hidden="true" />
-                                    Correct answer
+                                  <span className="min-w-0 break-words">
+                                    <FormattedOptionText option={option} />
                                   </span>
-                                ) : null}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
+                                  {isSelectedOption ? (
+                                    <span className="inline-flex items-center gap-1 text-foreground">
+                                      {isWrongSelected ? (
+                                        <X
+                                          className="size-3.5 text-destructive"
+                                          aria-hidden="true"
+                                        />
+                                      ) : null}
+                                      Your answer
+                                    </span>
+                                  ) : null}
+                                  {isCorrectOption ? (
+                                    <span className="inline-flex items-center gap-1 font-medium text-accent">
+                                      <Check className="size-3.5" aria-hidden="true" />
+                                      Correct answer
+                                    </span>
+                                  ) : null}
+                                </div>
                               </div>
-                            </div>
-                          );
-                        })}
+                            );
+                          })
+                        )}
                       </div>
 
-                      {item.correctIndex === null ? (
+                      {!hasKey ? (
                         <p className="mt-3 text-xs text-muted-foreground">
                           Answer key was marked <span className="font-mono">?</span> (unknown) in
                           this file, so this question did not affect your score.

@@ -112,3 +112,90 @@ export const updateAccountRole = createServerFn({ method: "POST" })
 
     return { targetUserId: data.targetUserId, role: data.nextRole };
   });
+
+/** Signed-in admin: list papers that already have attached original page scans. */
+export const listPapersWithAttachedPages = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(
+    async ({
+      context,
+    }): Promise<{ papers: Array<{ id: string; title: string; pageCount: number }> }> => {
+      await requireAdminContext(context.supabase, context.userId);
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+      const [{ data: paperRows, error: pErr }, { data: pageRows, error: pgErr }] =
+        await Promise.all([
+          supabaseAdmin
+            .from("papers")
+            .select("id, title")
+            .order("created_at", { ascending: false }),
+          supabaseAdmin.from("paper_pages").select("paper_id, page"),
+        ]);
+      if (pErr) throw pErr;
+      if (pgErr) throw pgErr;
+
+      const counts = new Map<string, number>();
+      for (const r of pageRows ?? []) {
+        counts.set(r.paper_id, (counts.get(r.paper_id) ?? 0) + 1);
+      }
+
+      return {
+        papers: (paperRows ?? [])
+          .map((p) => ({ id: p.id, title: p.title, pageCount: counts.get(p.id) ?? 0 }))
+          .filter((p) => p.pageCount > 0),
+      };
+    },
+  );
+
+const copyPagesSchema = z.object({
+  sourcePaperId: z.string().uuid(),
+  targetPaperId: z.string().uuid(),
+});
+
+/** Signed-in admin: copy attached PDF page scans from one paper (e.g. multi-set PDF) to another. */
+export const copyPaperPages = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => copyPagesSchema.parse(input))
+  .handler(async ({ data, context }): Promise<{ copied: number }> => {
+    await requireAdminContext(context.supabase, context.userId);
+    if (data.sourcePaperId === data.targetPaperId) {
+      throw new Error("Source and target papers must be different.");
+    }
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const { data: pageNums, error: listErr } = await supabaseAdmin
+      .from("paper_pages")
+      .select("page")
+      .eq("paper_id", data.sourcePaperId)
+      .order("page", { ascending: true });
+    if (listErr) throw listErr;
+
+    const pages = (pageNums ?? []).map((r) => r.page);
+    if (pages.length === 0) throw new Error("Source paper has no attached pages.");
+
+    const { error: delErr } = await supabaseAdmin
+      .from("paper_pages")
+      .delete()
+      .eq("paper_id", data.targetPaperId);
+    if (delErr) throw delErr;
+
+    for (let i = 0; i < pages.length; i += 8) {
+      const slice = pages.slice(i, i + 8);
+      const { data: batch, error: readErr } = await supabaseAdmin
+        .from("paper_pages")
+        .select("page, image")
+        .eq("paper_id", data.sourcePaperId)
+        .in("page", slice);
+      if (readErr) throw readErr;
+      if (batch && batch.length > 0) {
+        const { error: insErr } = await supabaseAdmin
+          .from("paper_pages")
+          .insert(
+            batch.map((r) => ({ paper_id: data.targetPaperId, page: r.page, image: r.image })),
+          );
+        if (insErr) throw insErr;
+      }
+    }
+
+    return { copied: pages.length };
+  });

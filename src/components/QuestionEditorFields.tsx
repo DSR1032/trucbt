@@ -2,24 +2,88 @@ import { useRef } from "react";
 import { Sparkles } from "lucide-react";
 import { FormattedOptionText, FormattedQuestion } from "@/components/FormattedQuestion";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { OPTION_LETTERS } from "@/lib/format";
+import { formatNatRange, type QuestionType } from "@/lib/scoring";
 
 type FormattedOptionsPickerProps = {
   options: ReadonlyArray<string>;
   correctIndex: number | null;
+  questionType?: QuestionType;
+  natAnswerMin?: number | null;
+  natAnswerMax?: number | null;
   onChangeCorrectIndex: (index: number) => void;
+  onChangeNatRange?: (min: number | null, max: number | null) => void;
 };
 
 /**
- * Clickable A/B/C/D option cards with clean formatted math/placeholder rendering
+ * Clickable A/B/C/D option cards (or NAT range inputs) with clean formatted math rendering
  * for both Admin Review and Upload Preview.
  */
 export function FormattedOptionsPicker({
   options,
   correctIndex,
+  questionType = "mcq",
+  natAnswerMin = null,
+  natAnswerMax = null,
   onChangeCorrectIndex,
+  onChangeNatRange,
 }: FormattedOptionsPickerProps) {
+  if (questionType === "nat") {
+    const rangeLabel = formatNatRange(natAnswerMin, natAnswerMax);
+    return (
+      <div className="mt-3 space-y-2 rounded-lg border border-border bg-secondary/20 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
+            Numerical answer (NAT)
+          </span>
+          {rangeLabel ? (
+            <span className="rounded-full bg-accent-soft px-2.5 py-0.5 font-mono text-[11px] font-medium text-accent">
+              Key: {rangeLabel}
+            </span>
+          ) : (
+            <span className="font-mono text-[11px] text-destructive">No NAT range set</span>
+          )}
+        </div>
+        {onChangeNatRange ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-xs text-muted-foreground">
+              Accepted minimum
+              <Input
+                type="number"
+                step="any"
+                value={natAnswerMin ?? ""}
+                onChange={(event) =>
+                  onChangeNatRange(
+                    event.target.value === "" ? null : Number(event.target.value),
+                    natAnswerMax,
+                  )
+                }
+                aria-label="Accepted answer minimum"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-muted-foreground">
+              Accepted maximum
+              <Input
+                type="number"
+                step="any"
+                value={natAnswerMax ?? ""}
+                onChange={(event) =>
+                  onChangeNatRange(
+                    natAnswerMin,
+                    event.target.value === "" ? null : Number(event.target.value),
+                  )
+                }
+                aria-label="Accepted answer maximum"
+              />
+            </label>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
   if (options.length === 0) {
     return (
       <p className="mt-3 text-xs italic text-muted-foreground">
