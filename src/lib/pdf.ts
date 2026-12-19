@@ -5,7 +5,14 @@ export async function renderPdfPages(file: File, maxPages = 80, scale = 1.6): Pr
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
   const buffer = await file.arrayBuffer();
-  const doc = await pdfjs.getDocument({ data: buffer }).promise;
+  const baseOrigin = typeof window !== "undefined" ? window.location.origin : "";
+  const doc = await pdfjs.getDocument({
+    data: buffer,
+    wasmUrl: `${baseOrigin}/pdfjs/wasm/`,
+    standardFontDataUrl: `${baseOrigin}/pdfjs/standard_fonts/`,
+    cMapUrl: `${baseOrigin}/pdfjs/cmaps/`,
+    cMapPacked: true,
+  }).promise;
   const pageCount = Math.min(doc.numPages, maxPages);
   const images: string[] = [];
 
