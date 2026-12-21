@@ -36,7 +36,11 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { splitFigureNotice } from "@/lib/format";
-import { copyPaperPages, listPapersWithAttachedPages } from "@/lib/admin.functions";
+import {
+  copyPaperPages,
+  deletePaperPages,
+  listPapersWithAttachedPages,
+} from "@/lib/admin.functions";
 import { formatOcrQuestionForStorage } from "@/lib/question-format";
 import { hasGradingKey, normalizeNatRangeForSave, type QuestionType } from "@/lib/scoring";
 
@@ -180,6 +184,7 @@ function PaperReview() {
   const queryClient = useQueryClient();
   const listPageSources = useServerFn(listPapersWithAttachedPages);
   const copyPages = useServerFn(copyPaperPages);
+  const deletePages = useServerFn(deletePaperPages);
 
   const { data: attachedPageCount = null } = useQuery({
     queryKey: ["paper-page-count", paperId],
@@ -204,6 +209,32 @@ function PaperReview() {
     () => (pageSourceData?.papers ?? []).filter((p) => p.id !== paperId),
     [pageSourceData, paperId],
   );
+
+  const referencedPages = useMemo(
+    () =>
+      new Set(
+        rows
+          .map((r) => r.source_page)
+          .filter((p): p is number => typeof p === "number" && Number.isFinite(p) && p > 0),
+      ),
+    [rows],
+  );
+
+  async function handleDeleteOriginalPages(targetPages: number[]) {
+    try {
+      const { deleted } = await deletePages({ data: { paperId, pages: targetPages } });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["paper-page-count", paperId] }),
+        queryClient.invalidateQueries({ queryKey: ["paper-page-list", paperId] }),
+        queryClient.invalidateQueries({ queryKey: ["paper-page", paperId] }),
+        queryClient.invalidateQueries({ queryKey: ["papers-with-attached-pages"] }),
+      ]);
+      toast.success(`Removed ${deleted} original page(s).`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not remove original pages.");
+      throw error;
+    }
+  }
 
   async function handleCopyPagesFromSource() {
     if (!copySourceId) return;
@@ -1208,6 +1239,8 @@ function PaperReview() {
           key={String(viewerPage)}
           paperId={paperId}
           initialPage={viewerPage}
+          referencedPages={referencedPages}
+          onDeletePages={handleDeleteOriginalPages}
           onClose={() => setViewerPage(undefined)}
         />
       ) : null}

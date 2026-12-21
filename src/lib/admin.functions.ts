@@ -199,3 +199,27 @@ export const copyPaperPages = createServerFn({ method: "POST" })
 
     return { copied: pages.length };
   });
+
+const deletePagesSchema = z.object({
+  paperId: z.string().uuid(),
+  pages: z.array(z.number().int().min(1)).min(1),
+});
+
+/** Signed-in admin: remove selected original PDF pages (e.g. cover or answer key pages). */
+export const deletePaperPages = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => deletePagesSchema.parse(input))
+  .handler(async ({ data, context }): Promise<{ deleted: number }> => {
+    await requireAdminContext(context.supabase, context.userId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const uniquePages = Array.from(new Set(data.pages));
+    const { error } = await supabaseAdmin
+      .from("paper_pages")
+      .delete()
+      .eq("paper_id", data.paperId)
+      .in("page", uniquePages);
+    if (error) throw error;
+
+    return { deleted: uniquePages.length };
+  });

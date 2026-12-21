@@ -7,6 +7,8 @@ type PageViewerProps = {
   paperId?: string | undefined;
   localPages?: Record<number, string> | undefined;
   initialPage: number | null;
+  referencedPages?: Set<number> | undefined;
+  onDeletePages?: ((pages: number[]) => Promise<void>) | undefined;
   onClose: () => void;
 };
 
@@ -14,7 +16,14 @@ type PageViewerProps = {
  * Slide-over showing the original paper's page images from Supabase `paper_pages`
  * or an in-memory `localPages` map (for Quick Test and Upload preview).
  */
-export function PageViewer({ paperId, localPages, initialPage, onClose }: PageViewerProps) {
+export function PageViewer({
+  paperId,
+  localPages,
+  initialPage,
+  referencedPages,
+  onDeletePages,
+  onClose,
+}: PageViewerProps) {
   const isLocal = localPages !== undefined;
 
   const { data: remotePageNumbers = [] } = useQuery({
@@ -45,6 +54,31 @@ export function PageViewer({ paperId, localPages, initialPage, onClose }: PageVi
   const pageNumbers = isLocal ? localPageNumbers : remotePageNumbers;
   const [page, setPage] = useState<number | null>(initialPage);
   const [zoom, setZoom] = useState(1);
+  const [deleting, setDeleting] = useState(false);
+
+  const unreferencedPages = useMemo(
+    () => (referencedPages ? pageNumbers.filter((p) => !referencedPages.has(p)) : []),
+    [pageNumbers, referencedPages],
+  );
+  const isCurrentUnused =
+    page !== null && referencedPages !== undefined && !referencedPages.has(page);
+
+  async function handleDelete(targetPages: number[]) {
+    if (!onDeletePages || targetPages.length === 0 || deleting) return;
+    setDeleting(true);
+    try {
+      const targetSet = new Set(targetPages);
+      const remaining = pageNumbers.filter((p) => !targetSet.has(p));
+      await onDeletePages(targetPages);
+      if (page !== null && targetSet.has(page)) {
+        const nextAfter = remaining.find((p) => p > page);
+        const prevBefore = [...remaining].reverse().find((p) => p < page);
+        setPage(nextAfter ?? prevBefore ?? null);
+      }
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   useEffect(() => {
     if (page === null && pageNumbers.length > 0) setPage(pageNumbers[0] ?? null);
@@ -92,7 +126,34 @@ export function PageViewer({ paperId, localPages, initialPage, onClose }: PageVi
           <span className="font-mono text-xs text-muted-foreground">
             Original paper · page {page ?? "–"}
           </span>
-          <div className="ml-auto flex items-center gap-1">
+          {isCurrentUnused ? (
+            <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+              Unused page
+            </span>
+          ) : null}
+          <div className="ml-auto flex flex-wrap items-center gap-1">
+            {onDeletePages && !isLocal && unreferencedPages.length > 0 ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-destructive hover:text-destructive"
+                disabled={deleting}
+                onClick={() => void handleDelete(unreferencedPages)}
+              >
+                Remove unused ({unreferencedPages.length})
+              </Button>
+            ) : null}
+            {onDeletePages && !isLocal && page !== null ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-destructive hover:text-destructive"
+                disabled={deleting}
+                onClick={() => void handleDelete([page])}
+              >
+                Remove page
+              </Button>
+            ) : null}
             <Button
               size="sm"
               variant="outline"
