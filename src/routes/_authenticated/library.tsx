@@ -5,6 +5,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
 import { AppHeader } from "@/components/AppHeader";
+import { ExamFolderFilterBar, ExamFolderSection } from "@/components/ExamFolderSection";
 import { SearchInput } from "@/components/SearchInput";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +16,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { groupPapersByExamFolder } from "@/lib/exam-groups";
 import { getPublishedPaperSummaries, type PublishedPaperSummary } from "@/lib/exam.functions";
 import { formatDuration } from "@/lib/format";
 import {
@@ -56,6 +58,8 @@ function Library() {
   const [selectedPaper, setSelectedPaper] = useState<PublishedPaperSummary | null>(null);
   const [examMode, setExamMode] = useState<ExamMode>("exam");
   const [search, setSearch] = useState("");
+  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [now, setNow] = useState(() => Date.now());
 
   const {
@@ -91,6 +95,20 @@ function Library() {
   });
 
   const papers = useMemo(() => summaryData?.papers ?? [], [summaryData]);
+  const allFolderGroups = useMemo(
+    () =>
+      groupPapersByExamFolder(papers, (paper) => ({
+        title: paper.title,
+        subject: paper.subject,
+        createdAt: paper.created_at,
+      })),
+    [papers],
+  );
+  const activeSelectedFolder =
+    selectedFolder && allFolderGroups.some((g) => g.folder === selectedFolder)
+      ? selectedFolder
+      : null;
+
   const filteredPapers = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return papers;
@@ -100,6 +118,43 @@ function Library() {
         (paper.subject ?? "").toLowerCase().includes(query),
     );
   }, [papers, search]);
+
+  const visibleFolderGroups = useMemo(() => {
+    const grouped = groupPapersByExamFolder(filteredPapers, (paper) => ({
+      title: paper.title,
+      subject: paper.subject,
+      createdAt: paper.created_at,
+    }));
+    if (!activeSelectedFolder) return grouped;
+    return grouped.filter((group) => group.folder === activeSelectedFolder);
+  }, [activeSelectedFolder, filteredPapers]);
+
+  const hasSearchQuery = search.trim().length > 0;
+  const defaultFolderOpen =
+    hasSearchQuery || activeSelectedFolder !== null || visibleFolderGroups.length === 1;
+
+  function isFolderOpen(folder: string): boolean {
+    if (hasSearchQuery || activeSelectedFolder === folder) return true;
+    return openFolders[folder] ?? defaultFolderOpen;
+  }
+
+  function toggleFolder(folder: string) {
+    const nextOpen = !isFolderOpen(folder);
+    setOpenFolders((prev) => ({ ...prev, [folder]: nextOpen }));
+  }
+
+  const allVisibleFoldersOpen =
+    visibleFolderGroups.length > 0 && visibleFolderGroups.every((g) => isFolderOpen(g.folder));
+
+  function setAllVisibleFolders(open: boolean) {
+    setOpenFolders((prev) => {
+      const next = { ...prev };
+      for (const group of visibleFolderGroups) {
+        next[group.folder] = open;
+      }
+      return next;
+    });
+  }
 
   const hasLiveAttempt = useMemo(
     () =>
@@ -128,17 +183,34 @@ function Library() {
         <p className="mt-2 text-sm text-muted-foreground">Choose a published paper to begin.</p>
 
         {papers.length > 0 ? (
-          <div className="mt-6">
-            <SearchInput
-              value={search}
-              onChange={setSearch}
-              placeholder="Search papers…"
-              ariaLabel="Search available papers"
+          <div className="mt-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Search papers…"
+                ariaLabel="Search available papers"
+              />
+              {visibleFolderGroups.length > 1 && !hasSearchQuery ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setAllVisibleFolders(!allVisibleFoldersOpen)}
+                >
+                  {allVisibleFoldersOpen ? "Collapse all" : "Expand all"}
+                </Button>
+              ) : null}
+            </div>
+            <ExamFolderFilterBar
+              folders={allFolderGroups.map((g) => ({ folder: g.folder, count: g.items.length }))}
+              selectedFolder={activeSelectedFolder}
+              onSelectFolder={setSelectedFolder}
             />
           </div>
         ) : null}
 
-        <div className="mt-5 space-y-3">
+        <div className="mt-5 space-y-4">
           {isLoading ? (
             <p className="panel p-6 text-sm text-muted-foreground">Loading available papers…</p>
           ) : error ? (
@@ -149,89 +221,115 @@ function Library() {
             <p className="panel p-6 text-sm text-muted-foreground">
               No published papers are available yet.
             </p>
-          ) : filteredPapers.length === 0 ? (
+          ) : visibleFolderGroups.length === 0 ? (
             <p className="panel p-6 text-sm text-muted-foreground">No papers match your search.</p>
           ) : (
-            filteredPapers.map((paper) => {
-              const paperAttempts = attempts.filter((a) => a.paper_id === paper.id);
-              const activeAttempt = paperAttempts.find((a) => {
-                if (a.submitted_at !== null) return false;
-                if (normalizeExamMode(a.exam_mode) === "practice") return true;
-                const deadline = new Date(a.started_at).getTime() + paper.duration_minutes * 60_000;
-                return deadline > now;
-              });
-              const activeMode = activeAttempt ? normalizeExamMode(activeAttempt.exam_mode) : null;
-              const remainingSeconds =
-                activeAttempt && activeMode === "exam"
-                  ? Math.max(
-                      0,
-                      Math.floor(
-                        (new Date(activeAttempt.started_at).getTime() +
-                          paper.duration_minutes * 60_000 -
-                          now) /
-                          1000,
-                      ),
-                    )
-                  : null;
-              const latestCompleted = paperAttempts.find((a) => a.submitted_at !== null);
-
+            visibleFolderGroups.map((group) => {
+              const folderOpen = isFolderOpen(group.folder);
+              const subjects = Array.from(
+                new Set(
+                  group.items.map((p) => p.subject?.trim()).filter((s): s is string => Boolean(s)),
+                ),
+              );
+              const subtitle = subjects.length > 0 ? subjects.join(" · ") : undefined;
               return (
-                <div
-                  key={paper.id}
-                  className="panel flex flex-wrap items-center justify-between gap-4 p-5"
+                <ExamFolderSection
+                  key={group.folder}
+                  folder={group.folder}
+                  countLabel={`${group.items.length} ${group.items.length === 1 ? "paper" : "papers"}`}
+                  subtitle={subtitle}
+                  open={folderOpen}
+                  onToggle={() => toggleFolder(group.folder)}
                 >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="font-medium tracking-tight">{paper.title}</h2>
-                      {activeAttempt ? (
-                        <span className="rounded-full bg-warning-soft px-2.5 py-0.5 font-mono text-[11px] font-medium text-warning">
-                          {activeMode === "practice"
-                            ? "Practice in progress"
-                            : `In progress · ${formatDuration(remainingSeconds ?? 0)} left`}
-                        </span>
-                      ) : null}
-                    </div>
-                    <p className="mt-1 font-mono text-xs text-muted-foreground">
-                      {paper.subject ?? "General"} · {paper.questionCount} questions ·{" "}
-                      {paper.totalMarks} marks · {paper.duration_minutes} min
-                      {paper.negativeMarking !== "none"
-                        ? ` · ${getNegativeMarkingLabel(paper.negativeMarking, true)}`
-                        : ""}
-                    </p>
-                  </div>
+                  {group.items.map((paper) => {
+                    const paperAttempts = attempts.filter((a) => a.paper_id === paper.id);
+                    const activeAttempt = paperAttempts.find((a) => {
+                      if (a.submitted_at !== null) return false;
+                      if (normalizeExamMode(a.exam_mode) === "practice") return true;
+                      const deadline =
+                        new Date(a.started_at).getTime() + paper.duration_minutes * 60_000;
+                      return deadline > now;
+                    });
+                    const activeMode = activeAttempt
+                      ? normalizeExamMode(activeAttempt.exam_mode)
+                      : null;
+                    const remainingSeconds =
+                      activeAttempt && activeMode === "exam"
+                        ? Math.max(
+                            0,
+                            Math.floor(
+                              (new Date(activeAttempt.started_at).getTime() +
+                                paper.duration_minutes * 60_000 -
+                                now) /
+                                1000,
+                            ),
+                          )
+                        : null;
+                    const latestCompleted = paperAttempts.find((a) => a.submitted_at !== null);
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    {latestCompleted ? (
-                      <Button variant="outline" size="sm" asChild>
-                        <Link to="/results/$attemptId" params={{ attemptId: latestCompleted.id }}>
-                          Last score: {formatScore(latestCompleted.score ?? 0)}/
-                          {formatScore(latestCompleted.total_marks ?? paper.totalMarks)}
-                        </Link>
-                      </Button>
-                    ) : null}
-                    {activeAttempt ? (
-                      <Button asChild size="sm">
-                        <Link
-                          to="/test/$paperId"
-                          params={{ paperId: paper.id }}
-                          search={activeMode === "practice" ? { mode: "practice" } : {}}
-                        >
-                          Resume test
-                        </Link>
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          setExamMode("exam");
-                          setSelectedPaper(paper);
-                        }}
+                    return (
+                      <div
+                        key={paper.id}
+                        className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
                       >
-                        Start test
-                      </Button>
-                    )}
-                  </div>
-                </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-medium tracking-tight">{paper.title}</h3>
+                            {activeAttempt ? (
+                              <span className="rounded-full bg-warning-soft px-2.5 py-0.5 font-mono text-[11px] font-medium text-warning">
+                                {activeMode === "practice"
+                                  ? "Practice in progress"
+                                  : `In progress · ${formatDuration(remainingSeconds ?? 0)} left`}
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="mt-1 font-mono text-xs text-muted-foreground">
+                            {paper.subject ?? "General"} · {paper.questionCount} questions ·{" "}
+                            {paper.totalMarks} marks · {paper.duration_minutes} min
+                            {paper.negativeMarking !== "none"
+                              ? ` · ${getNegativeMarkingLabel(paper.negativeMarking, true)}`
+                              : ""}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {latestCompleted ? (
+                            <Button variant="outline" size="sm" asChild>
+                              <Link
+                                to="/results/$attemptId"
+                                params={{ attemptId: latestCompleted.id }}
+                              >
+                                Last score: {formatScore(latestCompleted.score ?? 0)}/
+                                {formatScore(latestCompleted.total_marks ?? paper.totalMarks)}
+                              </Link>
+                            </Button>
+                          ) : null}
+                          {activeAttempt ? (
+                            <Button asChild size="sm">
+                              <Link
+                                to="/test/$paperId"
+                                params={{ paperId: paper.id }}
+                                search={activeMode === "practice" ? { mode: "practice" } : {}}
+                              >
+                                Resume test
+                              </Link>
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                setExamMode("exam");
+                                setSelectedPaper(paper);
+                              }}
+                            >
+                              Start test
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </ExamFolderSection>
               );
             })
           )}
