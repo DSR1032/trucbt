@@ -349,18 +349,23 @@ export const getPublishedPaperSummaries = createServerFn({ method: "POST" })
     if (!papers || papers.length === 0) return { papers: [] };
 
     const paperIds = papers.map((p) => p.id);
-    const { data: questions, error: questionsError } = await supabaseAdmin
-      .from("questions")
-      .select("paper_id, marks")
-      .in("paper_id", paperIds);
-    if (questionsError) throw questionsError;
-
     const stats = new Map<string, { count: number; marks: number }>();
-    for (const q of questions ?? []) {
-      const current = stats.get(q.paper_id) ?? { count: 0, marks: 0 };
-      current.count += 1;
-      current.marks += q.marks;
-      stats.set(q.paper_id, current);
+    const pageSize = 1000;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data: questions, error: questionsError } = await supabaseAdmin
+        .from("questions")
+        .select("paper_id, marks")
+        .in("paper_id", paperIds)
+        .order("id", { ascending: true })
+        .range(offset, offset + pageSize - 1);
+      if (questionsError) throw questionsError;
+      for (const q of questions ?? []) {
+        const current = stats.get(q.paper_id) ?? { count: 0, marks: 0 };
+        current.count += 1;
+        current.marks += q.marks;
+        stats.set(q.paper_id, current);
+      }
+      if (!questions || questions.length < pageSize) break;
     }
 
     return {

@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Pencil, Trash2, TrendingUp } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Folder,
+  FolderOpen,
+  Pencil,
+  Trash2,
+  TrendingUp,
+} from "lucide-react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -10,6 +19,7 @@ import { AppHeader } from "@/components/AppHeader";
 import { NegativeMarkingSelect } from "@/components/NegativeMarkingSelect";
 import { SearchInput } from "@/components/SearchInput";
 import { buildStudentAnalytics, countAnsweredQuestions } from "@/lib/analytics";
+import { groupPapersByExamFolder } from "@/lib/exam-groups";
 import {
   ChartContainer,
   ChartTooltip,
@@ -116,6 +126,8 @@ function Dashboard() {
 function AdminDashboard() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "published" | "draft">("all");
+  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [editingPaper, setEditingPaper] = useState<AdminPaper | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editSubject, setEditSubject] = useState("");
@@ -169,25 +181,57 @@ function AdminDashboard() {
   const { data: questionRows = [], refetch: refetchStats } = useQuery({
     queryKey: ["admin-paper-question-stats"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("questions")
-        .select(
-          "paper_id, verified, correct_index, correct_indices, question_type, nat_answer_min, nat_answer_max",
-        );
-      if (error && isMissingColumnError(error)) {
+      type QuestionStatRow = {
+        paper_id: string;
+        verified: boolean;
+        correct_index: number | null;
+        correct_indices: number[] | null;
+        question_type: string;
+        nat_answer_min: number | null;
+        nat_answer_max: number | null;
+      };
+      const allRows: QuestionStatRow[] = [];
+      const pageSize = 1000;
+      let missingCorrectIndices = false;
+
+      for (let offset = 0; ; offset += pageSize) {
+        if (!missingCorrectIndices) {
+          const { data, error } = await supabase
+            .from("questions")
+            .select(
+              "paper_id, verified, correct_index, correct_indices, question_type, nat_answer_min, nat_answer_max",
+            )
+            .order("id", { ascending: true })
+            .range(offset, offset + pageSize - 1);
+          if (error && isMissingColumnError(error)) {
+            missingCorrectIndices = true;
+          } else if (error) {
+            throw error;
+          } else {
+            const batch = (data ?? []) as QuestionStatRow[];
+            allRows.push(...batch);
+            if (batch.length < pageSize) break;
+            continue;
+          }
+        }
+
         const { data: fallbackData, error: fallbackError } = await supabase
           .from("questions")
           .select(
             "paper_id, verified, correct_index, question_type, nat_answer_min, nat_answer_max",
-          );
+          )
+          .order("id", { ascending: true })
+          .range(offset, offset + pageSize - 1);
         if (fallbackError) throw fallbackError;
-        return (fallbackData ?? []).map((row) => ({
+        const fallbackBatch = (fallbackData ?? []).map((row) => ({
           ...row,
           correct_indices: null as number[] | null,
         }));
+        allRows.push(...fallbackBatch);
+        if (fallbackBatch.length < pageSize) break;
       }
-      if (error) throw error;
-      return data ?? [];
+
+      return allRows;
     },
   });
 
@@ -218,18 +262,76 @@ function AdminDashboard() {
   const publishedCount = useMemo(() => papers.filter((p) => p.published).length, [papers]);
   const draftCount = papers.length - publishedCount;
 
-  const filteredPapers = useMemo(() => {
-    const query = search.trim().toLowerCase();
+  const statusScopedPapers = useMemo(() => {
     return papers.filter((paper) => {
       if (statusFilter === "published" && !paper.published) return false;
       if (statusFilter === "draft" && paper.published) return false;
+      return true;
+    });
+  }, [papers, statusFilter]);
+
+  const statusFolderGroups = useMemo(
+    () =>
+      groupPapersByExamFolder(statusScopedPapers, (paper) => ({
+        title: paper.title,
+        subject: paper.subject,
+        createdAt: paper.created_at,
+      })),
+    [statusScopedPapers],
+  );
+
+  const activeSelectedFolder =
+    selectedFolder && statusFolderGroups.some((g) => g.folder === selectedFolder)
+      ? selectedFolder
+      : null;
+
+  const filteredPapers = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return statusScopedPapers.filter((paper) => {
       if (!query) return true;
       return (
         paper.title.toLowerCase().includes(query) ||
         (paper.subject ?? "").toLowerCase().includes(query)
       );
     });
-  }, [papers, search, statusFilter]);
+  }, [search, statusScopedPapers]);
+
+  const visibleFolderGroups = useMemo(() => {
+    const grouped = groupPapersByExamFolder(filteredPapers, (paper) => ({
+      title: paper.title,
+      subject: paper.subject,
+      createdAt: paper.created_at,
+    }));
+    if (!activeSelectedFolder) return grouped;
+    return grouped.filter((group) => group.folder === activeSelectedFolder);
+  }, [activeSelectedFolder, filteredPapers]);
+
+  const hasSearchQuery = search.trim().length > 0;
+  const defaultFolderOpen =
+    hasSearchQuery || activeSelectedFolder !== null || visibleFolderGroups.length === 1;
+
+  function isFolderOpen(folder: string): boolean {
+    if (hasSearchQuery || activeSelectedFolder === folder) return true;
+    return openFolders[folder] ?? defaultFolderOpen;
+  }
+
+  function toggleFolder(folder: string) {
+    const nextOpen = !isFolderOpen(folder);
+    setOpenFolders((prev) => ({ ...prev, [folder]: nextOpen }));
+  }
+
+  const allVisibleFoldersOpen =
+    visibleFolderGroups.length > 0 && visibleFolderGroups.every((g) => isFolderOpen(g.folder));
+
+  function setAllVisibleFolders(open: boolean) {
+    setOpenFolders((prev) => {
+      const next = { ...prev };
+      for (const group of visibleFolderGroups) {
+        next[group.folder] = open;
+      }
+      return next;
+    });
+  }
 
   async function commitPublish(id: string, nextPublished: boolean) {
     const { error } = await supabase
@@ -374,117 +476,223 @@ function AdminDashboard() {
       ) : null}
 
       {papers.length > 0 ? (
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-          <SearchInput
-            value={search}
-            onChange={setSearch}
-            placeholder="Search papers…"
-            ariaLabel="Search papers"
-          />
+        <div className="mt-6 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search papers…"
+              ariaLabel="Search papers"
+            />
 
-          <div
-            role="group"
-            aria-label="Filter papers by status"
-            className="flex flex-wrap items-center gap-1.5"
-          >
-            {(
-              [
-                { key: "all", label: `All (${papers.length})` },
-                { key: "published", label: `Published (${publishedCount})` },
-                { key: "draft", label: `Draft (${draftCount})` },
-              ] as const
-            ).map((tab) => (
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="Filter papers by status"
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                {(
+                  [
+                    { key: "all", label: `All (${papers.length})` },
+                    { key: "published", label: `Published (${publishedCount})` },
+                    { key: "draft", label: `Draft (${draftCount})` },
+                  ] as const
+                ).map((tab) => (
+                  <Button
+                    key={tab.key}
+                    type="button"
+                    size="sm"
+                    variant={statusFilter === tab.key ? "secondary" : "ghost"}
+                    onClick={() => setStatusFilter(tab.key)}
+                  >
+                    {tab.label}
+                  </Button>
+                ))}
+              </div>
+              {visibleFolderGroups.length > 1 && !hasSearchQuery ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setAllVisibleFolders(!allVisibleFoldersOpen)}
+                >
+                  {allVisibleFoldersOpen ? "Collapse all" : "Expand all"}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {statusFolderGroups.length > 1 ? (
+            <div
+              role="group"
+              aria-label="Filter papers by exam folder"
+              className="flex flex-wrap items-center gap-1.5"
+            >
               <Button
-                key={tab.key}
                 type="button"
                 size="sm"
-                variant={statusFilter === tab.key ? "secondary" : "ghost"}
-                onClick={() => setStatusFilter(tab.key)}
+                variant={activeSelectedFolder === null ? "secondary" : "outline"}
+                onClick={() => setSelectedFolder(null)}
               >
-                {tab.label}
+                All folders ({statusFolderGroups.length})
               </Button>
-            ))}
-          </div>
+              {statusFolderGroups.map((group) => (
+                <Button
+                  key={group.folder}
+                  type="button"
+                  size="sm"
+                  variant={activeSelectedFolder === group.folder ? "secondary" : "outline"}
+                  onClick={() =>
+                    setSelectedFolder((prev) => (prev === group.folder ? null : group.folder))
+                  }
+                >
+                  <Folder className="size-3.5" aria-hidden="true" />
+                  {group.folder} ({group.items.length})
+                </Button>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
-      <div className="mt-5 space-y-3">
+      <div className="mt-5 space-y-4">
         {papers.length === 0 ? (
           <div className="panel p-8 text-sm text-muted-foreground">
             No papers yet. Upload a PDF to extract its questions.
           </div>
-        ) : filteredPapers.length === 0 ? (
+        ) : visibleFolderGroups.length === 0 ? (
           <div className="panel p-8 text-sm text-muted-foreground">
             No papers match your filter.
           </div>
-        ) : null}
-        {filteredPapers.map((paper) => {
-          const stats = statsByPaper.get(paper.id) ?? { total: 0, verified: 0, missingAnswer: 0 };
-          const created = formatCreatedDate(paper.created_at);
-          return (
-            <div
-              key={paper.id}
-              className="panel flex flex-wrap items-center justify-between gap-4 p-5"
-            >
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-medium tracking-tight">{paper.title}</h2>
-                  <span
-                    className={
-                      paper.published
-                        ? "rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-medium text-accent"
-                        : "rounded-full bg-warning-soft px-2.5 py-0.5 text-[11px] font-medium text-warning"
-                    }
-                  >
-                    {paper.published ? "Published" : "Draft"}
+        ) : (
+          visibleFolderGroups.map((group) => {
+            const folderOpen = isFolderOpen(group.folder);
+            const publishedInFolder = group.items.filter((p) => p.published).length;
+            const draftInFolder = group.items.length - publishedInFolder;
+            return (
+              <section key={group.folder} className="panel overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => toggleFolder(group.folder)}
+                  aria-expanded={folderOpen}
+                  className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:bg-secondary/40"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span
+                      className={
+                        folderOpen
+                          ? "grid size-9 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent"
+                          : "grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-secondary/50 text-muted-foreground"
+                      }
+                    >
+                      {folderOpen ? (
+                        <FolderOpen className="size-4" aria-hidden="true" />
+                      ) : (
+                        <Folder className="size-4" aria-hidden="true" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="font-serif text-xl tracking-tight">{group.folder}</h2>
+                        <span className="rounded-full bg-secondary px-2.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
+                          {group.items.length} {group.items.length === 1 ? "paper" : "papers"}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 font-mono text-xs text-muted-foreground">
+                        {publishedInFolder} published · {draftInFolder}{" "}
+                        {draftInFolder === 1 ? "draft" : "drafts"}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground">
+                    {folderOpen ? "Hide" : "Open"}
+                    {folderOpen ? (
+                      <ChevronUp className="size-4" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="size-4" aria-hidden="true" />
+                    )}
                   </span>
-                </div>
-                <p className="mt-1 font-mono text-xs text-muted-foreground">
-                  {paper.subject ?? "General"} · {stats.total} questions ({stats.verified} verified){" "}
-                  · {paper.duration_minutes} min
-                  {paper.negative_marking !== "none"
-                    ? ` · ${getNegativeMarkingLabel(paper.negative_marking, true)}`
-                    : ""}
-                  {created ? ` · Added ${created}` : ""}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="outline" size="sm" asChild>
-                  <Link to="/papers/$paperId" params={{ paperId: paper.id }}>
-                    Review questions
-                  </Link>
-                </Button>
-                <Button
-                  variant={paper.published ? "secondary" : "default"}
-                  size="sm"
-                  onClick={() => handleTogglePublish(paper)}
-                >
-                  {paper.published ? "Unpublish" : "Publish"}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-8"
-                  onClick={() => openEdit(paper)}
-                  aria-label={`Edit ${paper.title}`}
-                >
-                  <Pencil className="size-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 text-muted-foreground hover:text-destructive"
-                  onClick={() => setDeletingPaper(paper)}
-                  aria-label={`Delete ${paper.title}`}
-                >
-                  <Trash2 className="size-3.5" />
-                </Button>
-              </div>
-            </div>
-          );
-        })}
+                </button>
+
+                {folderOpen ? (
+                  <div className="divide-y divide-border border-t border-border bg-background/50">
+                    {group.items.map((paper) => {
+                      const stats = statsByPaper.get(paper.id) ?? {
+                        total: 0,
+                        verified: 0,
+                        missingAnswer: 0,
+                      };
+                      const created = formatCreatedDate(paper.created_at);
+                      return (
+                        <div
+                          key={paper.id}
+                          className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="font-medium tracking-tight">{paper.title}</h3>
+                              <span
+                                className={
+                                  paper.published
+                                    ? "rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-medium text-accent"
+                                    : "rounded-full bg-warning-soft px-2.5 py-0.5 text-[11px] font-medium text-warning"
+                                }
+                              >
+                                {paper.published ? "Published" : "Draft"}
+                              </span>
+                            </div>
+                            <p className="mt-1 font-mono text-xs text-muted-foreground">
+                              {paper.subject ?? "General"} · {stats.total} questions (
+                              {stats.verified} verified) · {paper.duration_minutes} min
+                              {paper.negative_marking !== "none"
+                                ? ` · ${getNegativeMarkingLabel(paper.negative_marking, true)}`
+                                : ""}
+                              {created ? ` · Added ${created}` : ""}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button variant="outline" size="sm" asChild>
+                              <Link to="/papers/$paperId" params={{ paperId: paper.id }}>
+                                Review questions
+                              </Link>
+                            </Button>
+                            <Button
+                              variant={paper.published ? "secondary" : "default"}
+                              size="sm"
+                              onClick={() => handleTogglePublish(paper)}
+                            >
+                              {paper.published ? "Unpublish" : "Publish"}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-8"
+                              onClick={() => openEdit(paper)}
+                              aria-label={`Edit ${paper.title}`}
+                            >
+                              <Pencil className="size-3.5" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 text-muted-foreground hover:text-destructive"
+                              onClick={() => setDeletingPaper(paper)}
+                              aria-label={`Delete ${paper.title}`}
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </section>
+            );
+          })
+        )}
       </div>
 
       <Dialog
@@ -497,7 +705,8 @@ function AdminDashboard() {
           <DialogHeader>
             <DialogTitle>Edit paper details</DialogTitle>
             <DialogDescription>
-              Update the title, subject, or time limit for this question paper.
+              Update the title, subject, or time limit. Include the exam name (e.g. GATE, JEE-MAINS,
+              NEET) in the title or subject to group it under that dashboard folder.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveEdit} className="space-y-4">
@@ -661,6 +870,7 @@ const TREND_CHART_CONFIG = {
 
 function StudentDashboard({ userId }: { userId: string }) {
   const [now, setNow] = useState(() => Date.now());
+  const [openResultFolders, setOpenResultFolders] = useState<Record<string, boolean>>({});
 
   const { data: attempts = [], isLoading } = useQuery({
     queryKey: ["my-attempts", userId],
@@ -738,6 +948,20 @@ function StudentDashboard({ userId }: { userId: string }) {
             new Date(b.submitted_at ?? 0).getTime() - new Date(a.submitted_at ?? 0).getTime(),
         ),
     [attempts],
+  );
+
+  const attemptFolders = useMemo(
+    () =>
+      groupPapersByExamFolder(
+        completedAttempts,
+        (attempt) => ({
+          title: attempt.papers?.title ?? "Paper",
+          subject: attempt.papers?.subject ?? null,
+          createdAt: attempt.submitted_at ?? attempt.started_at,
+        }),
+        { sortItemsWithinFolder: false },
+      ),
+    [completedAttempts],
   );
 
   const analytics = useMemo(
@@ -956,7 +1180,7 @@ function StudentDashboard({ userId }: { userId: string }) {
       <section>
         <p className="label-eyebrow">History</p>
         <h2 className="mt-2 font-serif text-2xl tracking-tight">Past results</h2>
-        <div className="mt-5 space-y-3">
+        <div className="mt-5 space-y-4">
           {isLoading ? (
             <div className="panel p-6 text-sm text-muted-foreground">Loading your activity…</div>
           ) : completedAttempts.length === 0 ? (
@@ -973,68 +1197,115 @@ function StudentDashboard({ userId }: { userId: string }) {
               </Button>
             </div>
           ) : (
-            completedAttempts.map((attempt) => {
-              const mode = normalizeExamMode(attempt.exam_mode);
-              const neg = normalizeNegativeMarking(attempt.negative_marking);
-              const submittedLabel = attempt.submitted_at
-                ? formatCreatedDate(attempt.submitted_at)
-                : "";
-              const totalMarks = attempt.total_marks ?? 0;
-              const scorePct =
-                totalMarks > 0
-                  ? Math.max(
-                      0,
-                      Math.min(100, Math.round(((attempt.score ?? 0) / totalMarks) * 100)),
-                    )
-                  : null;
-              const answeredCount = countAnsweredQuestions(attempt.answers);
-              const accuracyPct =
-                answeredCount > 0 && typeof attempt.correct_count === "number"
-                  ? Math.max(
-                      0,
-                      Math.min(100, Math.round((attempt.correct_count / answeredCount) * 100)),
-                    )
-                  : null;
+            attemptFolders.map((group) => {
+              const folderOpen = openResultFolders[group.folder] ?? attemptFolders.length <= 2;
               return (
-                <Link
-                  key={attempt.id}
-                  to="/results/$attemptId"
-                  params={{ attemptId: attempt.id }}
-                  className="panel flex flex-wrap items-center justify-between gap-4 p-5 transition-colors hover:bg-secondary"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium tracking-tight">
-                        {attempt.papers?.title ?? "Paper"}
-                      </span>
+                <div key={group.folder} className="panel overflow-hidden">
+                  <button
+                    type="button"
+                    aria-expanded={folderOpen}
+                    onClick={() =>
+                      setOpenResultFolders((prev) => ({ ...prev, [group.folder]: !folderOpen }))
+                    }
+                    className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-secondary/40"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      {folderOpen ? (
+                        <FolderOpen className="size-4 text-accent" aria-hidden="true" />
+                      ) : (
+                        <Folder className="size-4 text-muted-foreground" aria-hidden="true" />
+                      )}
+                      <span className="font-serif text-lg tracking-tight">{group.folder}</span>
                       <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
-                        {mode === "practice" ? "Practice" : "Exam"}
+                        {group.items.length} {group.items.length === 1 ? "attempt" : "attempts"}
                       </span>
                     </div>
-                    <p className="mt-1 font-mono text-xs text-muted-foreground">
-                      {attempt.papers?.subject ?? "General"}
-                      {mode === "exam" && neg !== "none"
-                        ? ` · ${getNegativeMarkingLabel(neg, true)}`
-                        : ""}
-                      {submittedLabel ? ` · ${submittedLabel}` : ""}
-                    </p>
-                  </div>
-                  <span className="flex flex-wrap items-center gap-4 font-mono text-sm tabular-nums">
-                    <span>
-                      {formatScore(attempt.score ?? 0)}/{formatScore(totalMarks)}
-                      {scorePct !== null ? (
-                        <span className="ml-1.5 text-xs text-muted-foreground">({scorePct}%)</span>
-                      ) : null}
-                    </span>
-                    {accuracyPct !== null ? (
-                      <span className="text-xs text-muted-foreground">{accuracyPct}% acc</span>
-                    ) : null}
-                    <span className="text-muted-foreground">
-                      {formatDuration(attempt.time_taken_seconds ?? 0)}
-                    </span>
-                    <span className="text-xs text-accent">Review →</span>
-                  </span>
-                </Link>
+                    {folderOpen ? (
+                      <ChevronUp className="size-4 text-muted-foreground" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="size-4 text-muted-foreground" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {folderOpen ? (
+                    <div className="divide-y divide-border border-t border-border bg-background/50">
+                      {group.items.map((attempt) => {
+                        const mode = normalizeExamMode(attempt.exam_mode);
+                        const neg = normalizeNegativeMarking(attempt.negative_marking);
+                        const submittedLabel = attempt.submitted_at
+                          ? formatCreatedDate(attempt.submitted_at)
+                          : "";
+                        const totalMarks = attempt.total_marks ?? 0;
+                        const scorePct =
+                          totalMarks > 0
+                            ? Math.max(
+                                0,
+                                Math.min(
+                                  100,
+                                  Math.round(((attempt.score ?? 0) / totalMarks) * 100),
+                                ),
+                              )
+                            : null;
+                        const answeredCount = countAnsweredQuestions(attempt.answers);
+                        const accuracyPct =
+                          answeredCount > 0 && typeof attempt.correct_count === "number"
+                            ? Math.max(
+                                0,
+                                Math.min(
+                                  100,
+                                  Math.round((attempt.correct_count / answeredCount) * 100),
+                                ),
+                              )
+                            : null;
+                        return (
+                          <Link
+                            key={attempt.id}
+                            to="/results/$attemptId"
+                            params={{ attemptId: attempt.id }}
+                            className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-secondary/60"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-medium tracking-tight">
+                                  {attempt.papers?.title ?? "Paper"}
+                                </span>
+                                <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                                  {mode === "practice" ? "Practice" : "Exam"}
+                                </span>
+                              </div>
+                              <p className="mt-1 font-mono text-xs text-muted-foreground">
+                                {attempt.papers?.subject ?? "General"}
+                                {mode === "exam" && neg !== "none"
+                                  ? ` · ${getNegativeMarkingLabel(neg, true)}`
+                                  : ""}
+                                {submittedLabel ? ` · ${submittedLabel}` : ""}
+                              </p>
+                            </div>
+                            <span className="flex flex-wrap items-center gap-4 font-mono text-sm tabular-nums">
+                              <span>
+                                {formatScore(attempt.score ?? 0)}/{formatScore(totalMarks)}
+                                {scorePct !== null ? (
+                                  <span className="ml-1.5 text-xs text-muted-foreground">
+                                    ({scorePct}%)
+                                  </span>
+                                ) : null}
+                              </span>
+                              {accuracyPct !== null ? (
+                                <span className="text-xs text-muted-foreground">
+                                  {accuracyPct}% acc
+                                </span>
+                              ) : null}
+                              <span className="text-muted-foreground">
+                                {formatDuration(attempt.time_taken_seconds ?? 0)}
+                              </span>
+                              <span className="text-xs text-accent">Review →</span>
+                            </span>
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
               );
             })
           )}

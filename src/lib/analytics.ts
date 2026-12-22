@@ -1,4 +1,9 @@
-import type { ExamMode, QuestionOutcome } from "@/lib/scoring";
+import {
+  isAnsweredValue,
+  type ExamAnswer,
+  type ExamMode,
+  type QuestionOutcome,
+} from "@/lib/scoring";
 
 export type AnalyticsAttemptInput = {
   id: string;
@@ -60,7 +65,7 @@ export function countAnsweredQuestions(answers: unknown): number {
   if (!answers || typeof answers !== "object" || Array.isArray(answers)) return 0;
   let count = 0;
   for (const val of Object.values(answers)) {
-    if (typeof val === "number" && Number.isFinite(val)) count += 1;
+    if (isAnsweredValue(val as ExamAnswer)) count += 1;
   }
   return count;
 }
