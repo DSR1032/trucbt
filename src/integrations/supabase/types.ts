@@ -166,6 +166,7 @@ export type Database = {
       questions: {
         Row: {
           correct_index: number | null
+          correct_indices: number[] | null
           created_at: string
           id: string
           marks: number
@@ -183,6 +184,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           correct_index?: number | null
+          correct_indices?: number[] | null
           created_at?: string
           id?: string
           marks?: number
@@ -199,6 +201,7 @@ export type Database = {
         }
         Update: {
           correct_index?: number | null
+          correct_indices?: number[] | null
           created_at?: string
           id?: string
           marks?: number

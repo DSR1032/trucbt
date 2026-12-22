@@ -42,7 +42,14 @@ import {
   listPapersWithAttachedPages,
 } from "@/lib/admin.functions";
 import { formatOcrQuestionForStorage } from "@/lib/question-format";
-import { hasGradingKey, normalizeNatRangeForSave, type QuestionType } from "@/lib/scoring";
+import {
+  hasGradingKey,
+  isMissingColumnError,
+  normalizeNatRangeForSave,
+  normalizeOptionIndices,
+  normalizeQuestionType,
+  type QuestionType,
+} from "@/lib/scoring";
 
 export const Route = createFileRoute("/_authenticated/papers/$paperId")({
   head: () => ({
@@ -67,6 +74,7 @@ type EditableQuestion = {
   text: string;
   options: string[];
   correct_index: number | null;
+  correct_indices: number[] | null;
   question_type: QuestionType;
   nat_answer_min: number | null;
   nat_answer_max: number | null;
@@ -83,6 +91,7 @@ function toEditable(q: {
   text: string;
   options: unknown;
   correct_index: number | null;
+  correct_indices?: number[] | null;
   question_type?: string | null;
   nat_answer_min?: number | null;
   nat_answer_max?: number | null;
@@ -96,7 +105,8 @@ function toEditable(q: {
     text: q.text,
     options: Array.isArray(q.options) ? (q.options as string[]) : [],
     correct_index: q.correct_index,
-    question_type: q.question_type === "nat" ? "nat" : "mcq",
+    correct_indices: normalizeOptionIndices(q.correct_indices),
+    question_type: normalizeQuestionType(q.question_type),
     nat_answer_min: q.nat_answer_min ?? null,
     nat_answer_max: q.nat_answer_max ?? null,
     marks: q.marks,
@@ -117,6 +127,9 @@ function isQuestionDirty(current: EditableQuestion, saved: EditableQuestion | un
     current.source_page !== saved.source_page ||
     current.position !== saved.position
   ) {
+    return true;
+  }
+  if (JSON.stringify(current.correct_indices) !== JSON.stringify(saved.correct_indices)) {
     return true;
   }
   return JSON.stringify(current.options) !== JSON.stringify(saved.options);
@@ -304,10 +317,21 @@ function PaperReview() {
       const { data, error } = await supabase
         .from("questions")
         .select(
-          "id, position, text, options, correct_index, question_type, nat_answer_min, nat_answer_max, marks, verified, source_page",
+          "id, position, text, options, correct_index, correct_indices, question_type, nat_answer_min, nat_answer_max, marks, verified, source_page",
         )
         .eq("paper_id", paperId)
         .order("position", { ascending: true });
+      if (error && isMissingColumnError(error)) {
+        const { data: fallbackData, error: fallbackError } = await supabase
+          .from("questions")
+          .select(
+            "id, position, text, options, correct_index, question_type, nat_answer_min, nat_answer_max, marks, verified, source_page",
+          )
+          .eq("paper_id", paperId)
+          .order("position", { ascending: true });
+        if (fallbackError) throw fallbackError;
+        return fallbackData;
+      }
       if (error) throw error;
       return data;
     },
@@ -330,11 +354,26 @@ function PaperReview() {
   }
 
   function buildSavePayload(row: EditableQuestion, displayNumber: number) {
+    if (row.question_type === "msq") {
+      return {
+        text: row.text,
+        options: row.options,
+        correct_index: null,
+        correct_indices: normalizeOptionIndices(row.correct_indices),
+        question_type: "msq" as const,
+        nat_answer_min: null,
+        nat_answer_max: null,
+        marks: row.marks,
+        verified: true,
+        source_page: row.source_page,
+      };
+    }
     if (row.question_type !== "nat") {
       return {
         text: row.text,
         options: row.options,
         correct_index: row.correct_index,
+        correct_indices: null,
         question_type: "mcq" as const,
         nat_answer_min: null,
         nat_answer_max: null,
@@ -351,6 +390,7 @@ function PaperReview() {
       text: row.text,
       options: [],
       correct_index: null,
+      correct_indices: null,
       question_type: "nat" as const,
       nat_answer_min: range.min,
       nat_answer_max: range.max,
@@ -358,6 +398,26 @@ function PaperReview() {
       verified: true,
       source_page: row.source_page,
     };
+  }
+
+  async function updateQuestionRow(id: string, payload: ReturnType<typeof buildSavePayload>) {
+    const { error } = await supabase.from("questions").update(payload).eq("id", id);
+    if (!error) return;
+    if (isMissingColumnError(error)) {
+      if (payload.question_type === "msq") {
+        throw new Error(
+          "Live DB is missing MSQ support (migration 0007_add_msq_question_answers.sql). Apply migration 0007 in Lovable Cloud before saving MSQ questions.",
+        );
+      }
+      const { correct_indices: _omit, ...legacyPayload } = payload;
+      const { error: fallbackError } = await supabase
+        .from("questions")
+        .update(legacyPayload)
+        .eq("id", id);
+      if (fallbackError) throw fallbackError;
+      return;
+    }
+    throw error;
   }
 
   async function saveSingleQuestion(row: EditableQuestion, displayNumber: number) {
@@ -368,19 +428,16 @@ function PaperReview() {
     let payload: ReturnType<typeof buildSavePayload>;
     try {
       payload = buildSavePayload(row, displayNumber);
+      await updateQuestionRow(row.id, payload);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Invalid answer range.");
-      return;
-    }
-    const { error } = await supabase.from("questions").update(payload).eq("id", row.id);
-    if (error) {
-      toast.error(error.message);
+      toast.error(err instanceof Error ? err.message : "Could not save question.");
       return;
     }
     const savedRow: EditableQuestion = {
       ...row,
       options: payload.options,
       correct_index: payload.correct_index,
+      correct_indices: payload.correct_indices,
       question_type: payload.question_type,
       nat_answer_min: payload.nat_answer_min,
       nat_answer_max: payload.nat_answer_max,
@@ -406,8 +463,7 @@ function PaperReview() {
       const chunk = payloads.slice(i, i + 10);
       await Promise.all(
         chunk.map(async ({ row, payload }) => {
-          const { error } = await supabase.from("questions").update(payload).eq("id", row.id);
-          if (error) throw error;
+          await updateQuestionRow(row.id, payload);
         }),
       );
     }
@@ -418,6 +474,7 @@ function PaperReview() {
           ...row,
           options: payload.options,
           correct_index: payload.correct_index,
+          correct_indices: payload.correct_indices,
           question_type: payload.question_type,
           nat_answer_min: payload.nat_answer_min,
           nat_answer_max: payload.nat_answer_max,
@@ -1038,6 +1095,15 @@ function PaperReview() {
                     <span className="font-mono text-xs text-muted-foreground">
                       Q{displayNumber}
                     </span>
+                    {row.question_type === "msq" ? (
+                      <span className="rounded-full border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-foreground">
+                        MSQ
+                      </span>
+                    ) : row.question_type === "nat" ? (
+                      <span className="rounded-full border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-foreground">
+                        NAT
+                      </span>
+                    ) : null}
                     {!isEditing && row.source_page ? (
                       <span className="font-mono text-[11px] text-muted-foreground">
                         · p. {row.source_page}
@@ -1121,6 +1187,7 @@ function PaperReview() {
                     <QuestionOptionsEditor
                       options={row.options}
                       correctIndex={row.correct_index}
+                      correctIndices={row.correct_indices}
                       questionType={row.question_type}
                       natAnswerMin={row.nat_answer_min}
                       natAnswerMax={row.nat_answer_max}
@@ -1128,16 +1195,32 @@ function PaperReview() {
                       onChangeCorrectIndex={(optionIndex) =>
                         patchRow(row.id, { correct_index: optionIndex })
                       }
+                      onChangeCorrectIndices={(nextIndices) =>
+                        patchRow(row.id, { correct_indices: nextIndices })
+                      }
                       onChangeQuestionType={(nextType) =>
                         patchRow(row.id, {
                           question_type: nextType,
                           ...(nextType === "nat"
-                            ? { options: [], correct_index: null }
-                            : {
-                                options: row.options.length > 0 ? row.options : ["", "", "", ""],
-                                nat_answer_min: null,
-                                nat_answer_max: null,
-                              }),
+                            ? { options: [], correct_index: null, correct_indices: null }
+                            : nextType === "msq"
+                              ? {
+                                  options: row.options.length > 0 ? row.options : ["", "", "", ""],
+                                  correct_index: null,
+                                  correct_indices:
+                                    row.correct_indices ??
+                                    (row.correct_index !== null ? [row.correct_index] : null),
+                                  nat_answer_min: null,
+                                  nat_answer_max: null,
+                                }
+                              : {
+                                  options: row.options.length > 0 ? row.options : ["", "", "", ""],
+                                  correct_index:
+                                    row.correct_index ?? row.correct_indices?.[0] ?? null,
+                                  correct_indices: null,
+                                  nat_answer_min: null,
+                                  nat_answer_max: null,
+                                }),
                         })
                       }
                       onChangeNatRange={(min, max) =>
@@ -1159,11 +1242,15 @@ function PaperReview() {
                     <FormattedOptionsPicker
                       options={row.options}
                       correctIndex={row.correct_index}
+                      correctIndices={row.correct_indices}
                       questionType={row.question_type}
                       natAnswerMin={row.nat_answer_min}
                       natAnswerMax={row.nat_answer_max}
                       onChangeCorrectIndex={(optionIndex) =>
                         patchRow(row.id, { correct_index: optionIndex })
+                      }
+                      onChangeCorrectIndices={(nextIndices) =>
+                        patchRow(row.id, { correct_indices: nextIndices })
                       }
                       onChangeNatRange={(min, max) =>
                         patchRow(row.id, { nat_answer_min: min, nat_answer_max: max })

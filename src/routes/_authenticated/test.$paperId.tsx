@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Calculator } from "lucide-react";
+import { Calculator, Check } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useSession } from "@/hooks/useSession";
@@ -32,10 +32,13 @@ import { getExamQuestions, submitAttempt, type ExamQuestion } from "@/lib/exam.f
 import { formatDuration, OPTION_LETTERS } from "@/lib/format";
 import {
   getNegativeMarkingLabel,
+  isAnsweredValue,
   isMissingColumnError,
   isValidNatAnswerString,
   normalizeExamMode,
   normalizeNegativeMarking,
+  normalizeOptionIndices,
+  toggleAnswerIndex,
   type ExamAnswer,
   type ExamMode,
   type NegativeMarkingMode,
@@ -281,6 +284,9 @@ function TestRunner() {
         for (const [qId, val] of Object.entries(answers)) {
           if (typeof val === "number") {
             sanitizedAnswers[qId] = val;
+          } else if (Array.isArray(val)) {
+            const normalized = normalizeOptionIndices(val);
+            if (normalized) sanitizedAnswers[qId] = normalized;
           } else if (typeof val === "string" && isValidNatAnswerString(val)) {
             sanitizedAnswers[qId] = val.trim();
           }
@@ -355,6 +361,15 @@ function TestRunner() {
     await persistAnswers({ ...answers, [questionId]: optionIndex });
   }
 
+  async function toggleMsqOption(questionId: string, optionIndex: number) {
+    const nextSelected = toggleAnswerIndex(answers[questionId], optionIndex);
+    if (!nextSelected) {
+      await clearOption(questionId);
+      return;
+    }
+    await persistAnswers({ ...answers, [questionId]: nextSelected });
+  }
+
   function updateNatDraft(questionId: string, raw: string) {
     const trimmed = raw.trim();
     const next = { ...answers };
@@ -424,11 +439,14 @@ function TestRunner() {
     };
   }, [attemptId, buildQuestionTimesSeconds, currentQuestionId, flushActiveQuestionElapsed]);
 
-  const answeredCount = Object.keys(answers).length;
+  const answeredCount = useMemo(
+    () => questions.filter((q) => isAnsweredValue(answers[q.id])).length,
+    [answers, questions],
+  );
   const markedCount = Object.values(marked).filter(Boolean).length;
   const unvisitedCount = useMemo(
     () =>
-      questions.filter((q) => !visited[q.id] && answers[q.id] === undefined && !marked[q.id])
+      questions.filter((q) => !visited[q.id] && !isAnsweredValue(answers[q.id]) && !marked[q.id])
         .length,
     [answers, marked, questions, visited],
   );
@@ -515,13 +533,24 @@ function TestRunner() {
         ) : (
           <div className="mt-6 grid gap-5 lg:grid-cols-[1fr_280px]">
             <div className="panel min-w-0 p-4 sm:p-6">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-mono text-xs text-muted-foreground">
                   Question {current + 1} / {questions.length}
                 </span>
-                <span className="shrink-0 rounded-full bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent">
-                  {question?.marks ?? 1} mark{(question?.marks ?? 1) > 1 ? "s" : ""}
-                </span>
+                <div className="flex items-center gap-2">
+                  {question?.questionType === "msq" ? (
+                    <span className="shrink-0 rounded-full border border-border bg-secondary px-2.5 py-1 font-mono text-[11px] font-medium text-foreground">
+                      MSQ · Select all that apply
+                    </span>
+                  ) : question?.questionType === "nat" ? (
+                    <span className="shrink-0 rounded-full border border-border bg-secondary px-2.5 py-1 font-mono text-[11px] font-medium text-foreground">
+                      NAT · No negative marks
+                    </span>
+                  ) : null}
+                  <span className="shrink-0 rounded-full bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent">
+                    {question?.marks ?? 1} mark{(question?.marks ?? 1) > 1 ? "s" : ""}
+                  </span>
+                </div>
               </div>
 
               <div className="mt-5">
@@ -553,14 +582,35 @@ function TestRunner() {
                   />
                 ) : (
                   <>
+                    {question?.questionType === "msq" ? (
+                      <p className="text-xs text-muted-foreground">
+                        One or more options may be correct. No negative marks apply to MSQ
+                        questions.
+                      </p>
+                    ) : null}
                     {(question?.options ?? []).map((option, index) => {
-                      const selected = question && answers[question.id] === index;
+                      const isMsq = question?.questionType === "msq";
+                      const selectedIndices = isMsq
+                        ? (normalizeOptionIndices(answers[question.id]) ?? [])
+                        : [];
+                      const selected = isMsq
+                        ? selectedIndices.includes(index)
+                        : Boolean(question && answers[question.id] === index);
                       return (
                         <button
                           key={index}
                           type="button"
-                          aria-pressed={Boolean(selected)}
-                          onClick={() => question && chooseOption(question.id, index)}
+                          role={isMsq ? "checkbox" : undefined}
+                          aria-checked={isMsq ? selected : undefined}
+                          aria-pressed={!isMsq ? selected : undefined}
+                          onClick={() => {
+                            if (!question) return;
+                            if (isMsq) {
+                              void toggleMsqOption(question.id, index);
+                            } else {
+                              void chooseOption(question.id, index);
+                            }
+                          }}
                           className={
                             selected
                               ? "flex w-full min-w-0 items-center gap-3 rounded-lg border border-accent bg-accent-soft px-3.5 py-3 text-left sm:px-4"
@@ -570,11 +620,15 @@ function TestRunner() {
                           <span
                             className={
                               selected
-                                ? "grid size-6 shrink-0 place-items-center rounded-full bg-accent font-mono text-xs text-accent-foreground"
-                                : "grid size-6 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-muted-foreground"
+                                ? `grid size-6 shrink-0 place-items-center ${isMsq ? "rounded-md" : "rounded-full"} bg-accent font-mono text-xs text-accent-foreground`
+                                : `grid size-6 shrink-0 place-items-center ${isMsq ? "rounded-md" : "rounded-full"} border border-border font-mono text-xs text-muted-foreground`
                             }
                           >
-                            {OPTION_LETTERS[index]}
+                            {isMsq && selected ? (
+                              <Check className="size-3.5" aria-hidden="true" />
+                            ) : (
+                              OPTION_LETTERS[index]
+                            )}
                           </span>
                           <span className="min-w-0 flex-1 break-words text-sm">
                             <FormattedOptionText option={option} />
@@ -605,7 +659,7 @@ function TestRunner() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled={!question || answers[question.id] === undefined}
+                    disabled={!question || !isAnsweredValue(answers[question.id])}
                     onClick={() => question && void clearOption(question.id)}
                   >
                     Clear response

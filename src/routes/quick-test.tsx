@@ -27,6 +27,7 @@ import { parseStructuredCbt, type StructuredCbt } from "@/lib/cbt-parse";
 import { formatDuration, OPTION_LETTERS } from "@/lib/format";
 import {
   getGradableMarksTotal,
+  hasQuickTestAnswerKey,
   SAMPLE_QUICK_TEST_HTML,
   scaleQuickTestMinutes,
   selectQuickTestQuestions,
@@ -39,6 +40,9 @@ import {
   getNegativeMarkingLabel,
   gradeQuestions,
   hasGradingKey,
+  isAnsweredValue,
+  normalizeOptionIndices,
+  toggleAnswerIndex,
   type ExamAnswer,
   type ExamMode,
   type NegativeMarkingMode,
@@ -282,12 +286,16 @@ function QuickTestPage() {
     setVisited((prev) => (prev[activeQuestionId] ? prev : { ...prev, [activeQuestionId]: true }));
   }, [activeQuestionId, stage]);
 
-  const answeredCount = Object.keys(answers).length;
+  const answeredCount = useMemo(
+    () => sessionQuestions.filter((q) => isAnsweredValue(answers[q.id])).length,
+    [answers, sessionQuestions],
+  );
   const markedCount = Object.values(marked).filter(Boolean).length;
   const unvisitedCount = useMemo(
     () =>
-      sessionQuestions.filter((q) => !visited[q.id] && answers[q.id] === undefined && !marked[q.id])
-        .length,
+      sessionQuestions.filter(
+        (q) => !visited[q.id] && !isAnsweredValue(answers[q.id]) && !marked[q.id],
+      ).length,
     [answers, marked, sessionQuestions, visited],
   );
   const unansweredCount = Math.max(0, sessionQuestions.length - answeredCount);
@@ -300,6 +308,7 @@ function QuickTestPage() {
               id: q.id,
               marks: q.marks,
               correct_index: q.correctIndex,
+              correct_indices: q.correctIndices,
               question_type: q.questionType,
               nat_answer_min: q.natAnswerMin,
               nat_answer_max: q.natAnswerMax,
@@ -574,7 +583,8 @@ function QuickTestPage() {
                       <div className="grid grid-cols-[repeat(auto-fill,minmax(2.6rem,1fr))] gap-1.5">
                         {allQuestions.map((q) => {
                           const picked = selectedIds.has(q.id);
-                          const disabled = onlyWithKey && q.correctIndex === null;
+                          const hasKey = hasQuickTestAnswerKey(q);
+                          const disabled = onlyWithKey && !hasKey;
                           return (
                             <button
                               key={q.id}
@@ -598,7 +608,7 @@ function QuickTestPage() {
                               }
                             >
                               {q.sourcePosition}
-                              {q.correctIndex === null ? "?" : ""}
+                              {!hasKey ? "?" : ""}
                             </button>
                           );
                         })}
@@ -740,16 +750,27 @@ function QuickTestPage() {
 
             <div className="mt-6 grid gap-5 lg:grid-cols-[1fr_280px]">
               <div className="panel min-w-0 p-4 sm:p-6">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-mono text-xs text-muted-foreground">
                     Question {current + 1} / {sessionQuestions.length}
                     {sessionQuestions.length < allQuestions.length && activeQuestion
                       ? ` (Paper Q${activeQuestion.sourcePosition})`
                       : ""}
                   </span>
-                  <span className="shrink-0 rounded-full bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent">
-                    {activeQuestion?.marks ?? 1} mark{(activeQuestion?.marks ?? 1) > 1 ? "s" : ""}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {activeQuestion?.questionType === "msq" ? (
+                      <span className="shrink-0 rounded-full border border-border bg-secondary px-2.5 py-1 font-mono text-[11px] font-medium text-foreground">
+                        MSQ · Select all that apply
+                      </span>
+                    ) : activeQuestion?.questionType === "nat" ? (
+                      <span className="shrink-0 rounded-full border border-border bg-secondary px-2.5 py-1 font-mono text-[11px] font-medium text-foreground">
+                        NAT · No negative marks
+                      </span>
+                    ) : null}
+                    <span className="shrink-0 rounded-full bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent">
+                      {activeQuestion?.marks ?? 1} mark{(activeQuestion?.marks ?? 1) > 1 ? "s" : ""}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="mt-5">
@@ -787,45 +808,75 @@ function QuickTestPage() {
                       }
                     />
                   ) : (
-                    (activeQuestion?.options ?? []).map((option, index) => {
-                      const selected = activeQuestion && answers[activeQuestion.id] === index;
-                      return (
-                        <button
-                          key={index}
-                          type="button"
-                          aria-pressed={Boolean(selected)}
-                          onClick={() => {
-                            if (!activeQuestion) return;
-                            setAnswers((prev) => {
-                              if (prev[activeQuestion.id] === index) {
-                                const next = { ...prev };
-                                delete next[activeQuestion.id];
-                                return next;
-                              }
-                              return { ...prev, [activeQuestion.id]: index };
-                            });
-                          }}
-                          className={
-                            selected
-                              ? "flex w-full min-w-0 items-center gap-3 rounded-lg border border-accent bg-accent-soft px-3.5 py-3 text-left sm:px-4"
-                              : "flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-background px-3.5 py-3 text-left transition-colors hover:bg-secondary sm:px-4"
-                          }
-                        >
-                          <span
+                    <>
+                      {activeQuestion?.questionType === "msq" ? (
+                        <p className="text-xs text-muted-foreground">
+                          One or more options may be correct. No negative marks apply to MSQ
+                          questions.
+                        </p>
+                      ) : null}
+                      {(activeQuestion?.options ?? []).map((option, index) => {
+                        const isMsq = activeQuestion?.questionType === "msq";
+                        const selectedIndices = isMsq
+                          ? (normalizeOptionIndices(answers[activeQuestion.id]) ?? [])
+                          : [];
+                        const selected = isMsq
+                          ? selectedIndices.includes(index)
+                          : Boolean(activeQuestion && answers[activeQuestion.id] === index);
+                        return (
+                          <button
+                            key={index}
+                            type="button"
+                            role={isMsq ? "checkbox" : undefined}
+                            aria-checked={isMsq ? selected : undefined}
+                            aria-pressed={!isMsq ? selected : undefined}
+                            onClick={() => {
+                              if (!activeQuestion) return;
+                              setAnswers((prev) => {
+                                if (isMsq) {
+                                  const nextArr = toggleAnswerIndex(prev[activeQuestion.id], index);
+                                  const next = { ...prev };
+                                  if (!nextArr) {
+                                    delete next[activeQuestion.id];
+                                  } else {
+                                    next[activeQuestion.id] = nextArr;
+                                  }
+                                  return next;
+                                }
+                                if (prev[activeQuestion.id] === index) {
+                                  const next = { ...prev };
+                                  delete next[activeQuestion.id];
+                                  return next;
+                                }
+                                return { ...prev, [activeQuestion.id]: index };
+                              });
+                            }}
                             className={
                               selected
-                                ? "grid size-6 shrink-0 place-items-center rounded-full bg-accent font-mono text-xs text-accent-foreground"
-                                : "grid size-6 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-muted-foreground"
+                                ? "flex w-full min-w-0 items-center gap-3 rounded-lg border border-accent bg-accent-soft px-3.5 py-3 text-left sm:px-4"
+                                : "flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-background px-3.5 py-3 text-left transition-colors hover:bg-secondary sm:px-4"
                             }
                           >
-                            {OPTION_LETTERS[index]}
-                          </span>
-                          <span className="min-w-0 flex-1 break-words text-sm">
-                            <FormattedOptionText option={option} />
-                          </span>
-                        </button>
-                      );
-                    })
+                            <span
+                              className={
+                                selected
+                                  ? `grid size-6 shrink-0 place-items-center ${isMsq ? "rounded-md" : "rounded-full"} bg-accent font-mono text-xs text-accent-foreground`
+                                  : `grid size-6 shrink-0 place-items-center ${isMsq ? "rounded-md" : "rounded-full"} border border-border font-mono text-xs text-muted-foreground`
+                              }
+                            >
+                              {isMsq && selected ? (
+                                <Check className="size-3.5" aria-hidden="true" />
+                              ) : (
+                                OPTION_LETTERS[index]
+                              )}
+                            </span>
+                            <span className="min-w-0 flex-1 break-words text-sm">
+                              <FormattedOptionText option={option} />
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </>
                   )}
                 </div>
 
@@ -844,7 +895,7 @@ function QuickTestPage() {
                       type="button"
                       variant="ghost"
                       size="sm"
-                      disabled={!activeQuestion || answers[activeQuestion.id] === undefined}
+                      disabled={!activeQuestion || !isAnsweredValue(answers[activeQuestion.id])}
                       onClick={() => {
                         if (!activeQuestion) return;
                         setAnswers((prev) => {
@@ -1053,11 +1104,11 @@ function QuickTestPage() {
                   const outcome = graded?.outcome ?? "unanswered";
                   const earnedMarks = graded?.earnedMarks ?? 0;
                   const givenAnswer = graded?.givenAnswer ?? null;
-                  const givenIndex = typeof givenAnswer === "number" ? givenAnswer : null;
                   const hasKey = hasGradingKey({
                     id: item.id,
                     marks: item.marks,
                     correct_index: item.correctIndex,
+                    correct_indices: item.correctIndices,
                     question_type: item.questionType,
                     nat_answer_min: item.natAnswerMin,
                     nat_answer_max: item.natAnswerMax,
@@ -1065,13 +1116,24 @@ function QuickTestPage() {
                   return (
                     <div key={item.id} className="panel min-w-0 p-5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono text-xs text-muted-foreground">
-                          Q{displayNumber}
-                          {sessionQuestions.length < allQuestions.length
-                            ? ` (Paper Q${item.sourcePosition})`
-                            : ""}{" "}
-                          · {item.marks} mark{item.marks > 1 ? "s" : ""}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs text-muted-foreground">
+                            Q{displayNumber}
+                            {sessionQuestions.length < allQuestions.length
+                              ? ` (Paper Q${item.sourcePosition})`
+                              : ""}{" "}
+                            · {item.marks} mark{item.marks > 1 ? "s" : ""}
+                          </span>
+                          {item.questionType === "msq" ? (
+                            <span className="rounded-full border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-foreground">
+                              MSQ
+                            </span>
+                          ) : item.questionType === "nat" ? (
+                            <span className="rounded-full border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-foreground">
+                              NAT
+                            </span>
+                          ) : null}
+                        </div>
                         <span
                           className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${outcomeBadgeClass(outcome)}`}
                         >
@@ -1103,10 +1165,20 @@ function QuickTestPage() {
                           />
                         ) : (
                           item.options.map((option, optIndex) => {
-                            const isCorrectOption = item.correctIndex === optIndex;
-                            const isSelectedOption = givenIndex === optIndex;
-                            const isWrongSelected =
-                              isSelectedOption && !isCorrectOption && outcome === "incorrect";
+                            const isMsq = item.questionType === "msq";
+                            const selectedIndices = isMsq
+                              ? (normalizeOptionIndices(givenAnswer) ?? [])
+                              : typeof givenAnswer === "number"
+                                ? [givenAnswer]
+                                : [];
+                            const correctIndices = isMsq
+                              ? (normalizeOptionIndices(item.correctIndices) ?? [])
+                              : item.correctIndex !== null
+                                ? [item.correctIndex]
+                                : [];
+                            const isCorrectOption = correctIndices.includes(optIndex);
+                            const isSelectedOption = selectedIndices.includes(optIndex);
+                            const isWrongSelected = isSelectedOption && hasKey && !isCorrectOption;
 
                             const rowStyle = isCorrectOption
                               ? "border-accent bg-accent-soft"
@@ -1122,7 +1194,9 @@ function QuickTestPage() {
                                 className={`flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-sm ${rowStyle}`}
                               >
                                 <div className="flex min-w-0 items-center gap-3">
-                                  <span className="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-background font-mono text-xs text-muted-foreground">
+                                  <span
+                                    className={`grid size-6 shrink-0 place-items-center ${isMsq ? "rounded-md" : "rounded-full"} border border-border bg-background font-mono text-xs text-muted-foreground`}
+                                  >
                                     {OPTION_LETTERS[optIndex]}
                                   </span>
                                   <span className="min-w-0 break-words">

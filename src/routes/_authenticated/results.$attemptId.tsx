@@ -12,7 +12,12 @@ import { Button } from "@/components/ui/button";
 import { loadLocalQuestionTimes, summarizeAttemptQuestionTimings } from "@/lib/analytics";
 import { getAttemptReview } from "@/lib/exam.functions";
 import { formatDuration, OPTION_LETTERS } from "@/lib/format";
-import { formatScore, getNegativeMarkingLabel, type QuestionOutcome } from "@/lib/scoring";
+import {
+  formatScore,
+  getNegativeMarkingLabel,
+  normalizeOptionIndices,
+  type QuestionOutcome,
+} from "@/lib/scoring";
 
 export const Route = createFileRoute("/_authenticated/results/$attemptId")({
   head: () => ({
@@ -246,6 +251,15 @@ function ResultsPage() {
                             <span className="font-mono text-[11px] text-muted-foreground">
                               · {item.marks} mark{item.marks > 1 ? "s" : ""}
                             </span>
+                            {item.questionType === "msq" ? (
+                              <span className="rounded-full border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-foreground">
+                                MSQ
+                              </span>
+                            ) : item.questionType === "nat" ? (
+                              <span className="rounded-full border border-border bg-secondary px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-foreground">
+                                NAT
+                              </span>
+                            ) : null}
                             {item.timeSpentSeconds !== null && item.timeSpentSeconds > 0 ? (
                               <span className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary/50 px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
                                 <Clock className="size-3" aria-hidden="true" />
@@ -281,12 +295,21 @@ function ResultsPage() {
                             />
                           ) : (
                             item.options.map((option, index) => {
-                              const isSelected =
-                                typeof item.givenAnswer === "number" && item.givenAnswer === index;
-                              const isCorrect =
-                                item.correctIndex !== null && item.correctIndex === index;
-                              const isWrongChoice =
-                                isSelected && item.correctIndex !== null && !isCorrect;
+                              const isMsq = item.questionType === "msq";
+                              const selectedIndices = isMsq
+                                ? (normalizeOptionIndices(item.givenAnswer) ?? [])
+                                : typeof item.givenAnswer === "number"
+                                  ? [item.givenAnswer]
+                                  : [];
+                              const correctIndices = isMsq
+                                ? (normalizeOptionIndices(item.correctIndices) ?? [])
+                                : item.correctIndex !== null
+                                  ? [item.correctIndex]
+                                  : [];
+                              const isSelected = selectedIndices.includes(index);
+                              const isCorrect = correctIndices.includes(index);
+                              const hasKey = correctIndices.length > 0;
+                              const isWrongChoice = isSelected && hasKey && !isCorrect;
 
                               const containerClass = isCorrect
                                 ? "border-accent bg-accent-soft"
@@ -309,7 +332,7 @@ function ResultsPage() {
                                 >
                                   <div className="flex min-w-0 flex-1 items-center gap-3">
                                     <span
-                                      className={`grid size-6 shrink-0 place-items-center rounded-full font-mono text-xs ${letterClass}`}
+                                      className={`grid size-6 shrink-0 place-items-center ${isMsq ? "rounded-md" : "rounded-full"} font-mono text-xs ${letterClass}`}
                                     >
                                       {isCorrect ? (
                                         <Check className="size-3.5" aria-hidden="true" />

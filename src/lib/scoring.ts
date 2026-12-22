@@ -1,7 +1,59 @@
 export type NegativeMarkingMode = "none" | "one_third" | "one_fourth" | "one_half";
 export type ExamMode = "exam" | "practice";
-export type QuestionType = "mcq" | "nat";
-export type ExamAnswer = number | string;
+export type QuestionType = "mcq" | "msq" | "nat";
+export type ExamAnswer = number | number[] | string;
+
+export function normalizeQuestionType(value: string | null | undefined): QuestionType {
+  if (value === "nat") return "nat";
+  if (value === "msq") return "msq";
+  return "mcq";
+}
+
+/** Deduplicates, validates (non-negative integers), and sorts option indices ascending. */
+export function normalizeOptionIndices(value: unknown): number[] | null {
+  if (!Array.isArray(value)) return null;
+  const unique = new Set<number>();
+  for (const item of value) {
+    if (typeof item === "number" && Number.isInteger(item) && item >= 0) {
+      unique.add(item);
+    }
+  }
+  if (unique.size === 0) return null;
+  return Array.from(unique).sort((a, b) => a - b);
+}
+
+/** Toggles an option index in an MSQ answer array and returns the sorted array (or undefined if empty). */
+export function toggleAnswerIndex(
+  current: ExamAnswer | undefined,
+  optionIndex: number,
+): number[] | undefined {
+  const next = new Set<number>(normalizeOptionIndices(current) ?? []);
+  if (next.has(optionIndex)) {
+    next.delete(optionIndex);
+  } else {
+    next.add(optionIndex);
+  }
+  if (next.size === 0) return undefined;
+  return Array.from(next).sort((a, b) => a - b);
+}
+
+/** True when the given answer counts as an answered response (non-empty array/string or number). */
+export function isAnsweredValue(value: ExamAnswer | null | undefined): boolean {
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "string") return value.trim().length > 0;
+  if (Array.isArray(value)) return (normalizeOptionIndices(value)?.length ?? 0) > 0;
+  return false;
+}
+
+const INDEX_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+export function formatOptionIndexList(
+  indices: ReadonlyArray<number> | null | undefined,
+): string | null {
+  const normalized = normalizeOptionIndices(indices);
+  if (!normalized) return null;
+  return normalized.map((i) => INDEX_LETTERS[i] ?? String(i + 1)).join(", ");
+}
 
 export const NEGATIVE_MARKING_OPTIONS: Array<{
   value: NegativeMarkingMode;
@@ -80,6 +132,7 @@ export type GradableQuestion = {
   id: string;
   marks: number;
   correct_index: number | null;
+  correct_indices?: number[] | null;
   question_type?: QuestionType | null;
   nat_answer_min?: number | null;
   nat_answer_max?: number | null;
@@ -152,7 +205,18 @@ export function hasGradingKey(question: GradableQuestion): boolean {
       min <= max
     );
   }
+  if (question.question_type === "msq") {
+    return normalizeOptionIndices(question.correct_indices) !== null;
+  }
   return question.correct_index !== null;
+}
+
+function areOptionIndexSetsEqual(a: number[] | null, b: number[] | null): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 function parseNumericAnswer(answer: ExamAnswer | undefined): number | null {
@@ -183,7 +247,12 @@ export function gradeQuestions(params: {
   for (const question of questions) {
     totalMarks += question.marks;
     const given = answers[question.id];
-    const givenAnswer = typeof given === "number" || typeof given === "string" ? given : null;
+    const givenAnswer: ExamAnswer | null =
+      typeof given === "number" || typeof given === "string"
+        ? given
+        : Array.isArray(given)
+          ? normalizeOptionIndices(given)
+          : null;
 
     if (!hasGradingKey(question)) {
       ungradedCount += 1;
@@ -196,7 +265,7 @@ export function gradeQuestions(params: {
       continue;
     }
 
-    if (givenAnswer === null || (typeof givenAnswer === "string" && !givenAnswer.trim())) {
+    if (givenAnswer === null || !isAnsweredValue(givenAnswer)) {
       unansweredCount += 1;
       resultsByQuestionId[question.id] = {
         questionId: question.id,
@@ -207,13 +276,20 @@ export function gradeQuestions(params: {
       continue;
     }
 
-    const isNat = question.question_type === "nat";
+    const qType = question.question_type ?? "mcq";
+    const isNat = qType === "nat";
+    const isMsq = qType === "msq";
     const numericAnswer = isNat ? parseNumericAnswer(givenAnswer) : null;
     const isCorrect = isNat
       ? numericAnswer !== null &&
         numericAnswer >= (question.nat_answer_min as number) &&
         numericAnswer <= (question.nat_answer_max as number)
-      : typeof givenAnswer === "number" && givenAnswer === question.correct_index;
+      : isMsq
+        ? areOptionIndexSetsEqual(
+            normalizeOptionIndices(Array.isArray(givenAnswer) ? givenAnswer : [givenAnswer]),
+            normalizeOptionIndices(question.correct_indices),
+          )
+        : typeof givenAnswer === "number" && givenAnswer === question.correct_index;
 
     if (isCorrect) {
       correctCount += 1;
@@ -228,7 +304,8 @@ export function gradeQuestions(params: {
     }
 
     incorrectCount += 1;
-    const penalty = isNat ? 0 : question.marks * penaltyRatio;
+    // GATE scoring rule: neither NAT nor MSQ incurs negative marking.
+    const penalty = isNat || isMsq ? 0 : question.marks * penaltyRatio;
     penaltyRaw += penalty;
     resultsByQuestionId[question.id] = {
       questionId: question.id,

@@ -1,5 +1,5 @@
 import { formatOcrQuestionForStorage } from "@/lib/question-format";
-import type { QuestionType } from "@/lib/scoring";
+import { hasGradingKey, normalizeOptionIndices, type QuestionType } from "@/lib/scoring";
 
 /**
  * Structured CBT import: reads question papers saved as standalone CBT pages
@@ -18,6 +18,7 @@ export type StructuredCbtQuestion = {
   text: string;
   options: string[];
   correctIndex: number | null;
+  correctIndices: number[] | null;
   questionType: QuestionType;
   natAnswerMin: number | null;
   natAnswerMax: number | null;
@@ -76,7 +77,14 @@ function parseRawFormat(html: string): StructuredCbt | null {
     const options = parts.slice(4).map((o) => o.trim());
     if (!text || options.some((o) => !o)) continue;
     const normalizedAnswer = answer.toUpperCase();
-    const correctIndex = /^[A-D]$/.test(normalizedAnswer) ? "ABCD".indexOf(normalizedAnswer) : null;
+    const isMultiKey = /^[A-D](?:\s*,\s*[A-D])+$/i.test(normalizedAnswer);
+    const correctIndices = isMultiKey
+      ? normalizeOptionIndices(
+          normalizedAnswer.split(",").map((letter) => "ABCD".indexOf(letter.trim())),
+        )
+      : null;
+    const correctIndex =
+      !isMultiKey && /^[A-D]$/.test(normalizedAnswer) ? "ABCD".indexOf(normalizedAnswer) : null;
     const position = questions.length + 1;
     const marks = position <= 25 || (position >= 56 && position <= 60) ? 1 : 2;
     const formatted = formatOcrQuestionForStorage(text, options);
@@ -86,7 +94,8 @@ function parseRawFormat(html: string): StructuredCbt | null {
         : formatted.text,
       options: formatted.options,
       correctIndex,
-      questionType: "mcq",
+      correctIndices,
+      questionType: isMultiKey ? "msq" : "mcq",
       natAnswerMin: null,
       natAnswerMax: null,
       marks,
@@ -98,7 +107,18 @@ function parseRawFormat(html: string): StructuredCbt | null {
   if (questions.length < 5) return null;
 
   const title = extractTitle(html) ?? "Imported CBT paper";
-  const unknownAnswers = questions.filter((q) => q.correctIndex === null).length;
+  const unknownAnswers = questions.filter(
+    (q) =>
+      !hasGradingKey({
+        id: "",
+        marks: q.marks,
+        correct_index: q.correctIndex,
+        correct_indices: q.correctIndices,
+        question_type: q.questionType,
+        nat_answer_min: q.natAnswerMin,
+        nat_answer_max: q.natAnswerMax,
+      }),
+  ).length;
   const notes = [
     figureCount > 0
       ? `${figureCount} question(s) refer to figures from the original paper — open them with "View original page".`
@@ -282,7 +302,9 @@ function parseQuestionArray(html: string): StructuredCbt | null {
     const questionType: QuestionType =
       typeof rawType === "string" && /^(nat|numeric|numerical)$/i.test(rawType.trim())
         ? "nat"
-        : "mcq";
+        : typeof rawType === "string" && /^(msq|multi|multiple)$/i.test(rawType.trim())
+          ? "msq"
+          : "mcq";
     if (options.length === 0 && questionType !== "nat") continue;
 
     const rawId = q["id"];
@@ -293,6 +315,7 @@ function parseQuestionArray(html: string): StructuredCbt | null {
     const rawPage = q["page"];
     const page = typeof rawPage === "number" ? rawPage : null;
     const rawAns = q["ans"];
+    const rawCorrectIndices = q["correct_indices"] ?? q["correctIndices"];
     const rawMin = q["nat_answer_min"] ?? q["answer_min"];
     const rawMax = q["nat_answer_max"] ?? q["answer_max"];
     const explicitMin = typeof rawMin === "number" ? rawMin : null;
@@ -300,6 +323,13 @@ function parseQuestionArray(html: string): StructuredCbt | null {
     const numericAnswer = typeof rawAns === "number" && Number.isFinite(rawAns) ? rawAns : null;
     const correctIndex =
       questionType === "mcq" && typeof rawAns === "number" && rawAns >= 0 ? rawAns : null;
+    const correctIndices =
+      questionType === "msq"
+        ? normalizeOptionIndices(
+            rawCorrectIndices ??
+              (Array.isArray(rawAns) ? rawAns : typeof rawAns === "number" ? [rawAns] : null),
+          )
+        : null;
     const natAnswerMin =
       questionType === "nat" ? (explicitMin ?? explicitMax ?? numericAnswer) : null;
     const natAnswerMax =
@@ -328,6 +358,7 @@ function parseQuestionArray(html: string): StructuredCbt | null {
       text,
       options: formatted.options,
       correctIndex,
+      correctIndices,
       questionType,
       natAnswerMin,
       natAnswerMax,
@@ -339,10 +370,17 @@ function parseQuestionArray(html: string): StructuredCbt | null {
   if (questions.length < 5) return null;
 
   const title = extractTitle(html) ?? "Imported CBT paper";
-  const unknownAnswers = questions.filter((q) =>
-    q.questionType === "nat"
-      ? q.natAnswerMin === null || q.natAnswerMax === null
-      : q.correctIndex === null,
+  const unknownAnswers = questions.filter(
+    (q) =>
+      !hasGradingKey({
+        id: "",
+        marks: q.marks,
+        correct_index: q.correctIndex,
+        correct_indices: q.correctIndices,
+        question_type: q.questionType,
+        nat_answer_min: q.natAnswerMin,
+        nat_answer_max: q.natAnswerMax,
+      }),
   ).length;
   const notes = [
     figureCount > 0

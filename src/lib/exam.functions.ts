@@ -9,6 +9,8 @@ import {
   isMissingColumnError,
   normalizeExamMode,
   normalizeNegativeMarking,
+  normalizeOptionIndices,
+  normalizeQuestionType,
   type ExamMode,
   type ExamAnswer,
   type ExamScoreBreakdown,
@@ -21,6 +23,7 @@ export type ExtractedQuestion = {
   text: string;
   options: string[];
   correctIndex: number | null;
+  correctIndices: number[] | null;
   questionType: QuestionType;
   natAnswerMin: number | null;
   natAnswerMax: number | null;
@@ -68,6 +71,7 @@ export type ReviewQuestionItem = {
   natAnswerMin: number | null;
   natAnswerMax: number | null;
   correctIndex: number | null;
+  correctIndices: number[] | null;
   givenAnswer: ExamAnswer | null;
   marks: number;
   earnedMarks: number;
@@ -183,14 +187,14 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
       "You are an OCR and exam-paper parsing engine.",
       "Read the supplied exam paper content (page images or text from a web test page) and return EVERY real question in order, never skipping or summarising any (skip only empty/stub index rows such as 'Section GA, Question 1 (MCQ)').",
       "Return STRICT JSON only, no markdown fences, in the shape:",
-      '{"questions":[{"text":"...","options":["...","..."],"questionType":"mcq","correctIndex":0,"natAnswerMin":null,"natAnswerMax":null,"marks":1,"confidence":0.95,"page":1}]}',
+      '{"questions":[{"text":"...","options":["...","..."],"questionType":"mcq","correctIndex":0,"correctIndices":null,"natAnswerMin":null,"natAnswerMax":null,"marks":1,"confidence":0.95,"page":1}]}',
       "Rules:",
       "- Format ALL mathematical expressions, symbols, fractions (\\\\frac), matrices (\\\\begin{bmatrix}...\\\\end{bmatrix}), piecewise functions (\\\\begin{cases}...\\\\end{cases}), roots (\\\\sqrt), vectors, subscripts, superscripts, and equation options in KaTeX-compatible LaTeX using $...$ inline or $$...$$ display blocks.",
       "- Never transcribe labels, axis values, component names, or node letters from inside figures/diagrams/circuits into the question stem. Instead, append a separate paragraph [Figure: shown on the original paper's page N] where N is the page number.",
       "- For questions with diagram/plot choices that cannot be written in text/LaTeX, use options ['Option A (see original page)', 'Option B (see original page)', 'Option C (see original page)', 'Option D (see original page)'].",
       "- Preserve 'Common Data for Questions ...:' or 'Statement for Linked Answer Questions ...:' at the top, followed by the passage and \\n\\n before the question stem.",
-      "- Use questionType='nat' with options=[] for Numerical Answer Type (fill-in-the-blank) questions, and set natAnswerMin/natAnswerMax if an answer key table is shown (else null). Use questionType='mcq' with options without A/B/C/D prefixes for multiple-choice questions.",
-      "- correctIndex is 0..3 only when an explicit answer key is present; otherwise null. Set marks from section headers or question marks, and set page to the supplied 1-based page number.",
+      "- Use questionType='nat' with options=[] for Numerical Answer Type (fill-in-the-blank) questions, and set natAnswerMin/natAnswerMax if an answer key table is shown (else null). Use questionType='msq' for Multiple Select Questions (where one or more options may be correct) with options without A/B/C/D prefixes and correctIndices as a sorted array of 0-based indices (or null if no key is shown). Use questionType='mcq' with options without A/B/C/D prefixes for single-choice multiple-choice questions.",
+      "- correctIndex is 0..3 only for mcq when an explicit answer key is present; otherwise null. Set marks from section headers or question marks, and set page to the supplied 1-based page number.",
       "- Ignore headers, footers, page borders, and navigation buttons.",
     ].join(" ");
 
@@ -259,7 +263,8 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
             text: z.string().min(1),
             options: z.array(z.string()).default([]),
             correctIndex: z.number().int().nullable().default(null),
-            questionType: z.enum(["mcq", "nat"]).default("mcq"),
+            correctIndices: z.array(z.number().int().min(0)).nullable().default(null),
+            questionType: z.enum(["mcq", "msq", "nat"]).default("mcq"),
             natAnswerMin: z.number().finite().nullable().default(null),
             natAnswerMax: z.number().finite().nullable().default(null),
             marks: z.number().int().min(1).default(1),
@@ -272,22 +277,30 @@ export const extractQuestionsFromPages = createServerFn({ method: "POST" })
 
     const result = shape.parse(parsed);
     const defaultPage = data.pageNumbers?.length === 1 ? data.pageNumbers[0] : null;
-    const stubRe = /^\s*Section\s+[A-Za-z0-9-]+,\s*Question\s+\d+\s*\((?:MCQ|NAT)\)\s*$/i;
+    const stubRe = /^\s*Section\s+[A-Za-z0-9-]+,\s*Question\s+\d+\s*\((?:MCQ|MSQ|NAT)\)\s*$/i;
     return {
       questions: result.questions
         .filter((question) => !stubRe.test(question.text.trim()))
         .map((question) => {
           const isNat = question.questionType === "nat";
+          const isMsq = question.questionType === "msq";
           const rawOptions = isNat ? [] : question.options;
           const formatted = formatOcrQuestionForStorage(question.text, rawOptions);
           const min = isNat ? (question.natAnswerMin ?? question.natAnswerMax ?? null) : null;
           const max = isNat ? (question.natAnswerMax ?? question.natAnswerMin ?? null) : null;
           const validRange = min !== null && max !== null && min <= max;
+          const correctIndices = isMsq
+            ? normalizeOptionIndices(
+                question.correctIndices ??
+                  (question.correctIndex !== null ? [question.correctIndex] : null),
+              )
+            : null;
           return {
             text: formatted.text,
             options: formatted.options,
-            correctIndex: isNat ? null : question.correctIndex,
-            questionType: isNat ? ("nat" as const) : ("mcq" as const),
+            correctIndex: isNat || isMsq ? null : question.correctIndex,
+            correctIndices,
+            questionType: question.questionType,
             natAnswerMin: validRange ? min : null,
             natAnswerMax: validRange ? max : null,
             marks: question.marks,
@@ -434,7 +447,7 @@ export const getExamQuestions = createServerFn({ method: "POST" })
           position: row.position,
           text: row.text,
           options: Array.isArray(row.options) ? (row.options as string[]) : [],
-          questionType: row.question_type === "nat" ? "nat" : "mcq",
+          questionType: normalizeQuestionType(row.question_type),
           marks: row.marks,
           source_page: row.source_page,
         })),
@@ -453,6 +466,7 @@ export const submitAttempt = createServerFn({ method: "POST" })
           z.string(),
           z.union([
             z.number().int(),
+            z.array(z.number().int().min(0)).max(20),
             z
               .string()
               .max(100)
@@ -520,16 +534,40 @@ export const submitAttempt = createServerFn({ method: "POST" })
         ? normalizeNegativeMarking(attempt.negative_marking)
         : paperNegativeMarking;
 
-    const { data: questions, error: questionsError } = await supabaseAdmin
+    let questions: Array<{
+      id: string;
+      correct_index: number | null;
+      correct_indices?: number[] | null;
+      question_type: string;
+      nat_answer_min: number | null;
+      nat_answer_max: number | null;
+      marks: number;
+    }> | null = null;
+
+    const { data: fullQuestions, error: questionsError } = await supabaseAdmin
       .from("questions")
-      .select("id, correct_index, question_type, nat_answer_min, nat_answer_max, marks")
+      .select(
+        "id, correct_index, correct_indices, question_type, nat_answer_min, nat_answer_max, marks",
+      )
       .eq("paper_id", attempt.paper_id);
-    if (questionsError) throw questionsError;
+    if (questionsError && isMissingColumnError(questionsError)) {
+      const { data: fallbackQuestions, error: fallbackErr } = await supabaseAdmin
+        .from("questions")
+        .select("id, correct_index, question_type, nat_answer_min, nat_answer_max, marks")
+        .eq("paper_id", attempt.paper_id);
+      if (fallbackErr) throw fallbackErr;
+      questions = fallbackQuestions;
+    } else if (questionsError) {
+      throw questionsError;
+    } else {
+      questions = fullQuestions;
+    }
 
     const breakdown = gradeQuestions({
       questions: (questions ?? []).map((q) => ({
         ...q,
-        question_type: q.question_type === "nat" ? ("nat" as const) : ("mcq" as const),
+        question_type: normalizeQuestionType(q.question_type),
+        correct_indices: normalizeOptionIndices(q.correct_indices),
       })),
       answers: data.answers,
       negativeMarking: effectiveNegativeMarking,
@@ -705,18 +743,46 @@ export const getAttemptReview = createServerFn({ method: "POST" })
 
     if (!paper) throw new Error("Paper not found.");
 
-    const { data: questionRows, error: questionsError } = await supabaseAdmin
+    let questionRows: Array<{
+      id: string;
+      position: number;
+      text: string;
+      options: unknown;
+      correct_index: number | null;
+      correct_indices?: number[] | null;
+      question_type: string;
+      nat_answer_min: number | null;
+      nat_answer_max: number | null;
+      marks: number;
+      source_page: number | null;
+    }> | null = null;
+
+    const { data: fullQuestionRows, error: questionsError } = await supabaseAdmin
       .from("questions")
       .select(
-        "id, position, text, options, correct_index, question_type, nat_answer_min, nat_answer_max, marks, source_page",
+        "id, position, text, options, correct_index, correct_indices, question_type, nat_answer_min, nat_answer_max, marks, source_page",
       )
       .eq("paper_id", attempt.paper_id)
       .order("position", { ascending: true });
-    if (questionsError) throw questionsError;
+    if (questionsError && isMissingColumnError(questionsError)) {
+      const { data: fallbackQuestionRows, error: fallbackErr } = await supabaseAdmin
+        .from("questions")
+        .select(
+          "id, position, text, options, correct_index, question_type, nat_answer_min, nat_answer_max, marks, source_page",
+        )
+        .eq("paper_id", attempt.paper_id)
+        .order("position", { ascending: true });
+      if (fallbackErr) throw fallbackErr;
+      questionRows = fallbackQuestionRows;
+    } else if (questionsError) {
+      throw questionsError;
+    } else {
+      questionRows = fullQuestionRows;
+    }
 
     const answers =
       attempt.answers && typeof attempt.answers === "object" && !Array.isArray(attempt.answers)
-        ? (attempt.answers as Record<string, number>)
+        ? (attempt.answers as Record<string, ExamAnswer>)
         : {};
 
     const examMode = normalizeExamMode(attempt.exam_mode);
@@ -731,10 +797,11 @@ export const getAttemptReview = createServerFn({ method: "POST" })
       position: q.position,
       text: q.text,
       options: Array.isArray(q.options) ? (q.options as string[]) : [],
-      question_type: q.question_type === "nat" ? ("nat" as const) : ("mcq" as const),
+      question_type: normalizeQuestionType(q.question_type),
       nat_answer_min: q.nat_answer_min,
       nat_answer_max: q.nat_answer_max,
       correct_index: q.correct_index,
+      correct_indices: normalizeOptionIndices(q.correct_indices),
       marks: q.marks,
       source_page: q.source_page,
     }));
@@ -755,6 +822,7 @@ export const getAttemptReview = createServerFn({ method: "POST" })
         text: q.text,
         options: q.options,
         correctIndex: q.correct_index,
+        correctIndices: q.correct_indices,
         givenAnswer: graded?.givenAnswer ?? null,
         questionType: q.question_type,
         natAnswerMin: q.nat_answer_min,

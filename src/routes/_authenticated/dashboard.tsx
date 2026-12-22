@@ -23,6 +23,8 @@ import {
   isMissingColumnError,
   normalizeExamMode,
   normalizeNegativeMarking,
+  normalizeOptionIndices,
+  normalizeQuestionType,
   type ExamMode,
   type NegativeMarkingMode,
 } from "@/lib/scoring";
@@ -169,7 +171,21 @@ function AdminDashboard() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("questions")
-        .select("paper_id, verified, correct_index, question_type, nat_answer_min, nat_answer_max");
+        .select(
+          "paper_id, verified, correct_index, correct_indices, question_type, nat_answer_min, nat_answer_max",
+        );
+      if (error && isMissingColumnError(error)) {
+        const { data: fallbackData, error: fallbackError } = await supabase
+          .from("questions")
+          .select(
+            "paper_id, verified, correct_index, question_type, nat_answer_min, nat_answer_max",
+          );
+        if (fallbackError) throw fallbackError;
+        return (fallbackData ?? []).map((row) => ({
+          ...row,
+          correct_indices: null as number[] | null,
+        }));
+      }
       if (error) throw error;
       return data ?? [];
     },
@@ -186,7 +202,8 @@ function AdminDashboard() {
           id: "",
           marks: 1,
           correct_index: row.correct_index,
-          question_type: row.question_type === "nat" ? "nat" : "mcq",
+          correct_indices: normalizeOptionIndices(row.correct_indices),
+          question_type: normalizeQuestionType(row.question_type),
           nat_answer_min: row.nat_answer_min,
           nat_answer_max: row.nat_answer_max,
         })

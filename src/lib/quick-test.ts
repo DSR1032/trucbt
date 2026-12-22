@@ -1,4 +1,5 @@
 import type { StructuredCbt, StructuredCbtQuestion } from "@/lib/cbt-parse";
+import { hasGradingKey } from "@/lib/scoring";
 
 export type QuickTestQuestion = StructuredCbtQuestion & {
   id: string;
@@ -8,14 +9,15 @@ export type QuickTestQuestion = StructuredCbtQuestion & {
 export type QuickTestScope = "all" | "range" | "custom";
 
 export function hasQuickTestAnswerKey(question: QuickTestQuestion): boolean {
-  if (question.questionType === "nat") {
-    return (
-      question.natAnswerMin !== null &&
-      question.natAnswerMax !== null &&
-      question.natAnswerMin <= question.natAnswerMax
-    );
-  }
-  return question.correctIndex !== null;
+  return hasGradingKey({
+    id: question.id,
+    marks: question.marks,
+    correct_index: question.correctIndex,
+    correct_indices: question.correctIndices,
+    question_type: question.questionType,
+    nat_answer_min: question.natAnswerMin,
+    nat_answer_max: question.natAnswerMax,
+  });
 }
 
 export function toQuickTestQuestions(parsed: StructuredCbt): QuickTestQuestion[] {

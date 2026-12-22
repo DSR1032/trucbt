@@ -15,6 +15,7 @@ import {
   hasGradingKey,
   isMissingColumnError,
   normalizeNatRangeForSave,
+  normalizeOptionIndices,
   type NegativeMarkingMode,
 } from "@/lib/scoring";
 import { Button } from "@/components/ui/button";
@@ -278,9 +279,26 @@ function UploadPage() {
             text: q.text,
             options: [],
             correct_index: null,
+            correct_indices: null,
             question_type: "nat" as const,
             nat_answer_min: range.min,
             nat_answer_max: range.max,
+            marks: q.marks,
+            ocr_confidence: q.confidence,
+            source_page: q.page ?? null,
+          };
+        }
+        if (q.questionType === "msq") {
+          return {
+            paper_id: paper.id,
+            position: index + 1,
+            text: q.text,
+            options: q.options,
+            correct_index: null,
+            correct_indices: normalizeOptionIndices(q.correctIndices),
+            question_type: "msq" as const,
+            nat_answer_min: null,
+            nat_answer_max: null,
             marks: q.marks,
             ocr_confidence: q.confidence,
             source_page: q.page ?? null,
@@ -292,6 +310,7 @@ function UploadPage() {
           text: q.text,
           options: q.options,
           correct_index: q.correctIndex,
+          correct_indices: null,
           question_type: "mcq" as const,
           nat_answer_min: null,
           nat_answer_max: null,
@@ -302,7 +321,18 @@ function UploadPage() {
       });
       if (rows.length > 0) {
         const { error: insertError } = await supabase.from("questions").insert(rows);
-        if (insertError) throw insertError;
+        if (insertError && isMissingColumnError(insertError)) {
+          if (rows.some((r) => r.question_type === "msq")) {
+            throw new Error(
+              "Live DB is missing MSQ support (migration 0007_add_msq_question_answers.sql). Apply migration 0007 in Lovable Cloud before uploading papers with MSQ questions.",
+            );
+          }
+          const legacyRows = rows.map(({ correct_indices: _omit, ...rest }) => rest);
+          const { error: fallbackInsertErr } = await supabase.from("questions").insert(legacyRows);
+          if (fallbackInsertErr) throw fallbackInsertErr;
+        } else if (insertError) {
+          throw insertError;
+        }
       }
 
       const pageEntries = Object.entries(pageImages);
@@ -588,6 +618,7 @@ function UploadPage() {
                             <QuestionOptionsEditor
                               options={question.options}
                               correctIndex={question.correctIndex}
+                              correctIndices={question.correctIndices}
                               questionType={question.questionType}
                               natAnswerMin={question.natAnswerMin}
                               natAnswerMax={question.natAnswerMax}
@@ -595,19 +626,42 @@ function UploadPage() {
                               onChangeCorrectIndex={(optionIndex) =>
                                 updateQuestion(index, { correctIndex: optionIndex })
                               }
+                              onChangeCorrectIndices={(nextIndices) =>
+                                updateQuestion(index, { correctIndices: nextIndices })
+                              }
                               onChangeQuestionType={(nextType) =>
                                 updateQuestion(index, {
                                   questionType: nextType,
                                   ...(nextType === "nat"
-                                    ? { options: [], correctIndex: null }
-                                    : {
-                                        options:
-                                          question.options.length > 0
-                                            ? question.options
-                                            : ["", "", "", ""],
-                                        natAnswerMin: null,
-                                        natAnswerMax: null,
-                                      }),
+                                    ? { options: [], correctIndex: null, correctIndices: null }
+                                    : nextType === "msq"
+                                      ? {
+                                          options:
+                                            question.options.length > 0
+                                              ? question.options
+                                              : ["", "", "", ""],
+                                          correctIndex: null,
+                                          correctIndices:
+                                            question.correctIndices ??
+                                            (question.correctIndex !== null
+                                              ? [question.correctIndex]
+                                              : null),
+                                          natAnswerMin: null,
+                                          natAnswerMax: null,
+                                        }
+                                      : {
+                                          options:
+                                            question.options.length > 0
+                                              ? question.options
+                                              : ["", "", "", ""],
+                                          correctIndex:
+                                            question.correctIndex ??
+                                            question.correctIndices?.[0] ??
+                                            null,
+                                          correctIndices: null,
+                                          natAnswerMin: null,
+                                          natAnswerMax: null,
+                                        }),
                                 })
                               }
                               onChangeNatRange={(min, max) =>
@@ -633,11 +687,15 @@ function UploadPage() {
                             <FormattedOptionsPicker
                               options={question.options}
                               correctIndex={question.correctIndex}
+                              correctIndices={question.correctIndices}
                               questionType={question.questionType}
                               natAnswerMin={question.natAnswerMin}
                               natAnswerMax={question.natAnswerMax}
                               onChangeCorrectIndex={(optionIndex) =>
                                 updateQuestion(index, { correctIndex: optionIndex })
+                              }
+                              onChangeCorrectIndices={(nextIndices) =>
+                                updateQuestion(index, { correctIndices: nextIndices })
                               }
                               onChangeNatRange={(min, max) =>
                                 updateQuestion(index, { natAnswerMin: min, natAnswerMax: max })
@@ -650,6 +708,7 @@ function UploadPage() {
                           id: String(index),
                           marks: question.marks,
                           correct_index: question.correctIndex,
+                          correct_indices: question.correctIndices,
                           question_type: question.questionType,
                           nat_answer_min: question.natAnswerMin,
                           nat_answer_max: question.natAnswerMax,
@@ -657,7 +716,9 @@ function UploadPage() {
                           <p className="mt-3 font-mono text-[11px] text-warning">
                             {question.questionType === "nat"
                               ? "Set the accepted numerical answer range — unkeyed questions are ungraded."
-                              : "Pick the correct option — unanswered questions score zero."}
+                              : question.questionType === "msq"
+                                ? "Select all correct options — unkeyed questions are ungraded."
+                                : "Pick the correct option — unanswered questions score zero."}
                           </p>
                         ) : null}
                       </div>

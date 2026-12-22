@@ -9,7 +9,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import type { ExamAnswer } from "@/lib/scoring";
+import { isAnsweredValue, type ExamAnswer } from "@/lib/scoring";
 
 export type PaletteQuestionItem = {
   id: string;
@@ -49,7 +49,7 @@ function PaletteGrid({
     <div className="grid grid-cols-5 gap-2">
       {questions.map((q, index) => {
         const isCurrent = index === current;
-        const isAnswered = answers[q.id] !== undefined;
+        const isAnswered = isAnsweredValue(answers[q.id]);
         const isMarked = Boolean(marked[q.id]);
         const toneClass = isCurrent
           ? "bg-primary text-primary-foreground"

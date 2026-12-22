@@ -1,33 +1,43 @@
 import { useRef } from "react";
-import { Sparkles } from "lucide-react";
+import { Check, Sparkles } from "lucide-react";
 import { FormattedOptionText, FormattedQuestion } from "@/components/FormattedQuestion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { OPTION_LETTERS } from "@/lib/format";
-import { formatNatRange, type QuestionType } from "@/lib/scoring";
+import {
+  formatNatRange,
+  formatOptionIndexList,
+  normalizeOptionIndices,
+  toggleAnswerIndex,
+  type QuestionType,
+} from "@/lib/scoring";
 
 type FormattedOptionsPickerProps = {
   options: ReadonlyArray<string>;
   correctIndex: number | null;
+  correctIndices?: number[] | null;
   questionType?: QuestionType;
   natAnswerMin?: number | null;
   natAnswerMax?: number | null;
   onChangeCorrectIndex: (index: number) => void;
+  onChangeCorrectIndices?: (indices: number[] | null) => void;
   onChangeNatRange?: (min: number | null, max: number | null) => void;
 };
 
 /**
- * Clickable A/B/C/D option cards (or NAT range inputs) with clean formatted math rendering
- * for both Admin Review and Upload Preview.
+ * Clickable A/B/C/D option cards (MCQ or MSQ) or NAT range inputs with clean formatted math
+ * rendering for both Admin Review and Upload Preview.
  */
 export function FormattedOptionsPicker({
   options,
   correctIndex,
+  correctIndices = null,
   questionType = "mcq",
   natAnswerMin = null,
   natAnswerMax = null,
   onChangeCorrectIndex,
+  onChangeCorrectIndices,
   onChangeNatRange,
 }: FormattedOptionsPickerProps) {
   if (questionType === "nat") {
@@ -92,43 +102,77 @@ export function FormattedOptionsPicker({
     );
   }
 
+  const isMsq = questionType === "msq";
+  const selectedMsqIndices = normalizeOptionIndices(correctIndices) ?? [];
+  const msqKeyLabel = formatOptionIndexList(selectedMsqIndices);
+
   return (
-    <div className="mt-3 grid gap-2 sm:grid-cols-2">
-      {options.map((option, optionIndex) => {
-        const selected = correctIndex === optionIndex;
-        const letter = OPTION_LETTERS[optionIndex] ?? String(optionIndex + 1);
-        return (
-          <button
-            key={optionIndex}
-            type="button"
-            onClick={() => onChangeCorrectIndex(optionIndex)}
-            aria-label={`Mark option ${letter} as correct`}
-            aria-pressed={selected}
-            className={
-              selected
-                ? "flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-accent bg-accent-soft px-3 py-2 text-left transition-colors"
-                : "flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-left transition-colors hover:bg-secondary/60"
-            }
-          >
-            <span
+    <div className="mt-3 space-y-2">
+      {isMsq ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
+            Multiple select (MSQ) · Select all correct options
+          </span>
+          {msqKeyLabel ? (
+            <span className="rounded-full bg-accent-soft px-2.5 py-0.5 font-mono text-[11px] font-medium text-accent">
+              Key: {msqKeyLabel}
+            </span>
+          ) : (
+            <span className="font-mono text-[11px] text-destructive">No options selected</span>
+          )}
+        </div>
+      ) : null}
+      <div className="grid gap-2 sm:grid-cols-2">
+        {options.map((option, optionIndex) => {
+          const selected = isMsq
+            ? selectedMsqIndices.includes(optionIndex)
+            : correctIndex === optionIndex;
+          const letter = OPTION_LETTERS[optionIndex] ?? String(optionIndex + 1);
+          return (
+            <button
+              key={optionIndex}
+              type="button"
+              role={isMsq ? "checkbox" : undefined}
+              aria-checked={isMsq ? selected : undefined}
+              onClick={() => {
+                if (isMsq && onChangeCorrectIndices) {
+                  onChangeCorrectIndices(
+                    toggleAnswerIndex(selectedMsqIndices, optionIndex) ?? null,
+                  );
+                } else {
+                  onChangeCorrectIndex(optionIndex);
+                }
+              }}
+              aria-label={
+                isMsq ? `Toggle option ${letter} as correct` : `Mark option ${letter} as correct`
+              }
+              aria-pressed={!isMsq ? selected : undefined}
               className={
                 selected
-                  ? "grid size-6 shrink-0 place-items-center rounded-full bg-accent font-mono text-xs text-accent-foreground"
-                  : "grid size-6 shrink-0 place-items-center rounded-full border border-border font-mono text-xs text-muted-foreground"
+                  ? "flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-accent bg-accent-soft px-3 py-2 text-left transition-colors"
+                  : "flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-left transition-colors hover:bg-secondary/60"
               }
             >
-              {letter}
-            </span>
-            <span className="min-w-0 flex-1 break-words text-sm">
-              {option.trim() ? (
-                <FormattedOptionText option={option} />
-              ) : (
-                <span className="italic text-muted-foreground">Empty option</span>
-              )}
-            </span>
-          </button>
-        );
-      })}
+              <span
+                className={
+                  selected
+                    ? `grid size-6 shrink-0 place-items-center ${isMsq ? "rounded-md" : "rounded-full"} bg-accent font-mono text-xs text-accent-foreground`
+                    : `grid size-6 shrink-0 place-items-center ${isMsq ? "rounded-md" : "rounded-full"} border border-border font-mono text-xs text-muted-foreground`
+                }
+              >
+                {isMsq && selected ? <Check className="size-3.5" aria-hidden="true" /> : letter}
+              </span>
+              <span className="min-w-0 flex-1 break-words text-sm">
+                {option.trim() ? (
+                  <FormattedOptionText option={option} />
+                ) : (
+                  <span className="italic text-muted-foreground">Empty option</span>
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
