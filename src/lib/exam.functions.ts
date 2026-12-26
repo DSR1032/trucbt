@@ -111,6 +111,104 @@ const extractSchema = z
     message: "Nothing to extract.",
   });
 
+const BLOCKED_HOSTNAMES = new Set([
+  "localhost",
+  "metadata",
+  "metadata.google.internal",
+  "metadata.goog",
+]);
+
+function isPrivateOrReservedIpv4(ip: string): boolean {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => Number.parseInt(p, 10));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a = 0, b = 0] = nums;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // Private
+  if (a === 192 && b === 0 && (nums[2] === 0 || nums[2] === 2)) return true;
+  if (a === 192 && b === 168) return true; // Private
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
+  if (a === 198 && b === 51 && nums[2] === 100) return true;
+  if (a === 203 && b === 0 && nums[2] === 113) return true;
+  if (a >= 224) return true; // Multicast & reserved
+  return false;
+}
+
+function isPrivateOrReservedIp(rawAddress: string): boolean {
+  const addr = rawAddress.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!addr) return true;
+  if (addr.includes(".")) {
+    // Handle IPv4-mapped IPv6 literals such as ::ffff:127.0.0.1
+    const v4Part = addr.startsWith("::ffff:") ? addr.slice(7) : addr;
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(v4Part)) return isPrivateOrReservedIpv4(v4Part);
+  }
+  if (addr.startsWith("::ffff:")) {
+    const rest = addr.slice(7);
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest);
+    if (hexMatch) {
+      const hi = Number.parseInt(hexMatch[1] ?? "0", 16);
+      const lo = Number.parseInt(hexMatch[2] ?? "0", 16);
+      const v4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+      return isPrivateOrReservedIpv4(v4);
+    }
+  }
+  if (addr === "::" || addr === "::1" || addr === "0:0:0:0:0:0:0:0" || addr === "0:0:0:0:0:0:0:1") {
+    return true;
+  }
+  if (/^f[cd][0-9a-f]{2}:/.test(addr)) return true; // Unique local fc00::/7
+  if (/^fe[89ab][0-9a-f]:/.test(addr)) return true; // Link-local fe80::/10
+  if (/^ff[0-9a-f]{2}:/.test(addr)) return true; // Multicast ff00::/8
+  return false;
+}
+
+async function assertSafePublicUrl(url: URL): Promise<void> {
+  if (!["http:", "https:"].includes(url.protocol)) {
+    throw new Error("Only http and https web links are supported.");
+  }
+  if (url.username || url.password) {
+    throw new Error("Links with embedded credentials are not allowed.");
+  }
+  if (url.port && url.port !== "80" && url.port !== "443") {
+    throw new Error("Only standard web ports (80 and 443) are allowed.");
+  }
+  const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    !hostname ||
+    BLOCKED_HOSTNAMES.has(hostname) ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal") ||
+    hostname.endsWith(".home.arpa")
+  ) {
+    throw new Error("Private or local addresses are not allowed.");
+  }
+  const bareHost = hostname.replace(/^\[|\]$/g, "");
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(bareHost) || bareHost.includes(":")) {
+    if (isPrivateOrReservedIp(bareHost)) {
+      throw new Error("Private or local IP addresses are not allowed.");
+    }
+    return;
+  }
+  // Best-effort DNS lookup on Node runtimes (gracefully skipped on edge runtimes without node:dns).
+  try {
+    const dns = await import("node:dns/promises");
+    const records = await dns.lookup(bareHost, { all: true, verbatim: true });
+    if (records.some((record) => isPrivateOrReservedIp(record.address))) {
+      throw new Error("That link resolves to a private or local address.");
+    }
+  } catch (err) {
+    if (err instanceof Error && /private or local/i.test(err.message)) {
+      throw err;
+    }
+  }
+}
+
+const MAX_FETCH_BYTES = 3_000_000;
+const MAX_FETCH_REDIRECTS = 3;
+
 /** Admin-only: fetch a public web page's HTML so the browser can parse it. */
 export const fetchPageHtml = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -129,18 +227,32 @@ export const fetchPageHtml = createServerFn({ method: "POST" })
     } catch {
       return { html: "", error: "That doesn't look like a valid web link." };
     }
-    if (!["http:", "https:"].includes(url.protocol))
-      return { html: "", error: "Only web links are supported." };
     try {
-      const res = await fetch(url.toString(), {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          "Accept-Language": "en-US,en;q=0.9",
-        },
-        redirect: "follow",
-      });
+      let currentUrl = url;
+      let res: Response | null = null;
+      for (let hop = 0; hop <= MAX_FETCH_REDIRECTS; hop += 1) {
+        await assertSafePublicUrl(currentUrl);
+        res = await fetch(currentUrl.toString(), {
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+          },
+          redirect: "manual",
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const location = res.headers.get("location");
+          if (!location || hop === MAX_FETCH_REDIRECTS) {
+            return { html: "", error: "That link redirected too many times." };
+          }
+          currentUrl = new URL(location, currentUrl);
+          continue;
+        }
+        break;
+      }
+      if (!res) return { html: "", error: "Could not open that link." };
       if (res.status === 401 || res.status === 403)
         return {
           html: "",
@@ -150,15 +262,31 @@ export const fetchPageHtml = createServerFn({ method: "POST" })
       if (res.status === 404)
         return { html: "", error: "That page wasn't found (404). Check the link." };
       if (!res.ok) return { html: "", error: `The page answered with status ${res.status}.` };
-      const html = await res.text();
+      const contentType = res.headers.get("content-type") ?? "";
+      if (contentType && !/text\/html|application\/xhtml\+xml|text\/plain/i.test(contentType)) {
+        return { html: "", error: "Only public HTML web pages can be imported from a link." };
+      }
+      const contentLength = Number.parseInt(res.headers.get("content-length") ?? "", 10);
+      if (Number.isFinite(contentLength) && contentLength > MAX_FETCH_BYTES * 2) {
+        return { html: "", error: "That page is too large to import from a link." };
+      }
+      const html = (await res.text()).slice(0, MAX_FETCH_BYTES);
       if (/cf-challenge|Just a moment\.\.\.|challenge-platform/i.test(html) && html.length < 30000)
         return {
           html: "",
           error:
             "That site uses a bot check. Open the test, press Ctrl+S, and upload the saved file.",
         };
-      return { html: html.slice(0, 3_000_000), error: null };
+      return { html, error: null };
     } catch (err) {
+      if (
+        err instanceof Error &&
+        /not allowed|Only http and https|Only standard web ports|private or local/i.test(
+          err.message,
+        )
+      ) {
+        return { html: "", error: err.message };
+      }
       console.error("fetchPageHtml failed", err);
       return {
         html: "",
@@ -533,11 +661,10 @@ export const submitAttempt = createServerFn({ method: "POST" })
       throw paperErr;
     }
 
-    const effectiveExamMode = normalizeExamMode(data.examMode ?? attempt.exam_mode);
-    const effectiveNegativeMarking =
-      attempt.negative_marking && attempt.negative_marking !== "none"
-        ? normalizeNegativeMarking(attempt.negative_marking)
-        : paperNegativeMarking;
+    // Always honor the persisted attempt.exam_mode when present so clients cannot
+    // switch a timed exam to practice mode at submission time to drop penalties.
+    const effectiveExamMode = normalizeExamMode(attempt.exam_mode ?? data.examMode);
+    const effectiveNegativeMarking = paperNegativeMarking;
 
     let questions: Array<{
       id: string;

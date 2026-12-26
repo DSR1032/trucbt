@@ -179,7 +179,6 @@ function TestRunner() {
           paper_id: paperId,
           user_id: user.id,
           exam_mode: requestedMode,
-          negative_marking: paper.negativeMarking,
         })
         .select("id, started_at")
         .single();

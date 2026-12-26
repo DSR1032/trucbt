@@ -57,6 +57,13 @@
       "when": 1797950000000,
       "tag": "0007_add_msq_question_answers",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798320000000,
+      "tag": "0008_harden_security_and_rls",
+      "breakpoints": true
     }
   ]
 }
