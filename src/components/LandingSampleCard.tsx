@@ -96,15 +96,15 @@ export function LandingSampleCard() {
   const innerRef = useRef<HTMLDivElement | null>(null);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
 
-  // Measure the question body so switching between a tall matrix question and a shorter one glides cleanly.
+  // Measure border-box height so padding is never clipped when smoothly tweening card height.
   useEffect(() => {
     const el = innerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) return;
-      setMeasuredHeight(Math.ceil(entry.contentRect.height));
-    });
+    const updateHeight = () => {
+      setMeasuredHeight(Math.ceil(el.getBoundingClientRect().height));
+    };
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
     observer.observe(el);
     return () => observer.disconnect();
   }, [questions.length]);

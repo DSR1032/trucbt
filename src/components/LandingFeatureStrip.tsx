@@ -114,11 +114,12 @@ export function LandingFeatureStrip() {
   useEffect(() => {
     const el = specimenRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) return;
-      setSpecimenHeight(Math.ceil(entry.contentRect.height));
-    });
+    const updateHeight = () => {
+      // Measure border-box height so vertical padding is never clipped by overflow-hidden.
+      setSpecimenHeight(Math.ceil(el.getBoundingClientRect().height));
+    };
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
@@ -210,8 +211,8 @@ export function LandingFeatureStrip() {
               className={direction > 0 ? "desk-question-forward" : "desk-question-backward"}
             >
               {activeId === "modes" ? (
-                <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="space-y-2">
+                <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+                  <div className="shrink-0 space-y-2">
                     <div className="flex items-center gap-2 text-accent">
                       <Clock className="size-4" aria-hidden="true" />
                       <span className="label-eyebrow text-accent">Mode comparison</span>
@@ -228,7 +229,7 @@ export function LandingFeatureStrip() {
                   </div>
                   <div
                     key={examMode}
-                    className="desk-score-in grid flex-1 gap-3 sm:max-w-lg sm:grid-cols-3"
+                    className="desk-score-in grid flex-1 gap-3 sm:grid-cols-3 lg:max-w-xl"
                   >
                     <div className="rounded-lg border border-border bg-background/70 px-3.5 py-2.5">
                       <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -242,8 +243,8 @@ export function LandingFeatureStrip() {
                       <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
                         Penalty
                       </p>
-                      <p className="mt-1 text-sm font-medium text-foreground">
-                        {examMode === "timed" ? "−⅓ on wrong MCQ" : "Zero penalty"}
+                      <p className="mt-1 whitespace-nowrap text-sm font-medium text-foreground">
+                        {examMode === "timed" ? "−⅓ wrong MCQ" : "Zero penalty"}
                       </p>
                     </div>
                     <div className="rounded-lg border border-border bg-background/70 px-3.5 py-2.5">
