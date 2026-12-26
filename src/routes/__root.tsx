@@ -79,13 +79,27 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "TruCBT" },
-      { name: "description", content: "Turn question papers into timed online exams." },
+      { title: "TruCBT — Turn question papers into online exams" },
+      {
+        name: "description",
+        content:
+          "Convert question-paper PDFs into timed online exams with OCR extraction, review tools, a live question palette, and instant scoring.",
+      },
       { name: "author", content: "TruCBT" },
-      { property: "og:title", content: "TruCBT" },
-      { property: "og:description", content: "Turn question papers into timed online exams." },
+      { property: "og:title", content: "TruCBT — Turn question papers into online exams" },
+      {
+        property: "og:description",
+        content:
+          "Convert question-paper PDFs into timed online exams with OCR extraction, review tools, a live question palette, and instant scoring.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
+      { name: "twitter:title", content: "TruCBT — Turn question papers into online exams" },
+      {
+        name: "twitter:description",
+        content:
+          "Convert question-paper PDFs into timed online exams with OCR extraction, review tools, a live question palette, and instant scoring.",
+      },
       { name: "twitter:site", content: "@Lovable" },
     ],
     links: [

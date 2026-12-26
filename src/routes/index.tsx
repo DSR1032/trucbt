@@ -30,9 +30,9 @@ function Landing() {
   return (
     <div className="min-h-screen bg-background">
       <div className="mx-auto max-w-5xl px-6 py-24">
-        <p className="label-eyebrow">Examination portal</p>
-        <h1 className="mt-4 max-w-[22ch] font-serif text-5xl leading-[1.05] tracking-tight">
-          TruCBT
+        <p className="label-eyebrow">TruCBT · Examination portal</p>
+        <h1 className="mt-4 max-w-[22ch] font-serif text-5xl leading-[1.08] tracking-tight">
+          Turn question papers into timed online exams
         </h1>
         <p className="mt-4 font-serif text-xl">Paper in. Exam out.</p>
         <p className="mt-5 max-w-[56ch] text-muted-foreground">
